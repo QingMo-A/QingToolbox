@@ -41,6 +41,36 @@ struct Candidate {
     reachable: bool,
     failed_probes: u8,
     lost_at: Option<Instant>,
+    resolved_at: Instant,
+}
+
+fn merged_peer(candidates: &BTreeMap<String, Candidate>, id: &str) -> Option<OutboundPeer> {
+    let mut aliases = candidates
+        .values()
+        .filter(|candidate| candidate.id == id)
+        .collect::<Vec<_>>();
+    aliases.sort_by_key(|candidate| {
+        (
+            candidate.lost_at.is_some(),
+            !candidate.reachable,
+            std::cmp::Reverse(candidate.resolved_at),
+        )
+    });
+    if aliases.is_empty() {
+        return None;
+    }
+    let mut addresses = Vec::new();
+    for candidate in aliases {
+        for address in &candidate.addresses {
+            if !addresses.contains(address) {
+                addresses.push(*address);
+            }
+        }
+    }
+    Some(OutboundPeer {
+        discovery_id: id.to_owned(),
+        addresses,
+    })
 }
 
 impl Candidate {
@@ -190,22 +220,16 @@ impl DeviceManager {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let active = runtime.as_ref().ok_or("请先开启附近发现。")?;
-        let candidate = self
-            .shared
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .candidates
-            .values()
-            .find(|peer| peer.id == device_id)
-            .cloned()
-            .ok_or("附近设备已离线，请刷新后重试。")?;
-        core.begin_outbound(
-            OutboundPeer {
-                discovery_id: candidate.id,
-                addresses: candidate.addresses,
-            },
-            Arc::clone(&active.stop),
+        let peer = merged_peer(
+            &self
+                .shared
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .candidates,
+            device_id,
         )
+        .ok_or("附近设备已离线，请刷新后重试。")?;
+        core.begin_outbound(peer, Arc::clone(&active.stop))
     }
 
     pub fn transfer_target(&self, peer_id: &str) -> Result<TransferTarget, String> {
@@ -230,31 +254,39 @@ impl DeviceManager {
             .shared
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let candidate = shared
+        let candidates = shared
             .candidates
-            .values()
-            .find(|candidate| {
-                candidate.id == peer.discovery_id && candidate.platform == peer.platform
-            })
-            .ok_or_else(|| {
-                diag::record(
-                    L::Warning,
-                    E::TransferFailed,
-                    R::NoEndpoint,
-                    Some(peer_id),
-                    None,
-                    true,
-                );
-                "设备传输端点暂不可用。"
-            })?;
+            .iter()
+            .filter(|(_, candidate)| candidate.platform == peer.platform)
+            .map(|(key, candidate)| (key.clone(), candidate.clone()))
+            .collect();
+        let target = merged_peer(&candidates, &peer.discovery_id).ok_or_else(|| {
+            diag::record(
+                L::Warning,
+                E::TransferFailed,
+                R::NoEndpoint,
+                Some(peer_id),
+                None,
+                true,
+            );
+            "设备传输端点暂不可用。"
+        })?;
+        let target = self
+            .pairing
+            .as_ref()
+            .map_err(Clone::clone)?
+            .prioritize_peer(target);
+        let mut addresses = Vec::new();
+        for address in target.addresses {
+            let ip = address.ip().to_string();
+            if !addresses.contains(&ip) {
+                addresses.push(ip);
+            }
+        }
         Ok(TransferTarget {
             device_id: peer.discovery_id.clone(),
             platform: peer.platform.clone(),
-            addresses: candidate
-                .addresses
-                .iter()
-                .map(|address| address.ip().to_string())
-                .collect(),
+            addresses,
         })
     }
 
@@ -360,14 +392,14 @@ impl DeviceManager {
             .runtime
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let candidate = self
-            .shared
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .candidates
-            .values()
-            .find(|candidate| candidate.id == peer.discovery_id)
-            .cloned();
+        let target = merged_peer(
+            &self
+                .shared
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .candidates,
+            &peer.discovery_id,
+        );
         let Some(active) = runtime.as_ref() else {
             return if action == DeviceAction::Disconnect {
                 core.revoke_offline(peer_id)
@@ -375,22 +407,14 @@ impl DeviceManager {
                 Err("设备发现未开启。".to_string())
             };
         };
-        let Some(candidate) = candidate else {
+        let Some(target) = target else {
             return if action == DeviceAction::Disconnect {
                 core.revoke_offline(peer_id)
             } else {
                 Err("对方目前不在线。".to_string())
             };
         };
-        core.request_action(
-            peer_id,
-            OutboundPeer {
-                discovery_id: candidate.id,
-                addresses: candidate.addresses,
-            },
-            action,
-            Arc::clone(&active.stop),
-        )
+        core.request_action(peer_id, target, action, Arc::clone(&active.stop))
     }
 
     pub fn set_enabled(&self, enabled: bool) -> DeviceSnapshot {
@@ -675,6 +699,7 @@ fn parse_candidate(info: &ResolvedService, own_id: &str) -> Option<Candidate> {
         reachable: false,
         failed_probes: 0,
         lost_at: None,
+        resolved_at: Instant::now(),
     })
 }
 
@@ -691,7 +716,7 @@ fn browse_loop(
     while !stop.load(Ordering::Acquire) {
         match receiver.recv_timeout(Duration::from_millis(300)) {
             Ok(ServiceEvent::ServiceResolved(info)) => {
-                if let Some(mut candidate) = parse_candidate(&info, &own_id) {
+                if let Some(candidate) = parse_candidate(&info, &own_id) {
                     diag::record(
                         L::Information,
                         E::EndpointResolved,
@@ -700,12 +725,8 @@ fn browse_loop(
                         None,
                         true,
                     );
-                    let confirmed = probe(&candidate);
-                    let success = confirmed.is_some();
-                    if let Some(address) = confirmed {
-                        candidate.prefer(address);
-                    }
-                    candidate.record_probe(success);
+                    // Publish endpoints and authenticate immediately. Slow QDB probes must not
+                    // block new mDNS resolutions or the first authenticated management request.
                     let stored = {
                         let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
                         if state.candidates.len() < MAX_CANDIDATES
@@ -721,12 +742,14 @@ fn browse_loop(
                     };
                     if stored {
                         if let Some(core) = &pairing {
-                            let peer = OutboundPeer {
-                                discovery_id: candidate.id,
-                                addresses: candidate.addresses,
-                            };
-                            core.retry_tombstone(peer.clone(), Arc::clone(&stop));
-                            core.refresh_online(peer, Arc::clone(&stop), true);
+                            let peer = merged_peer(
+                                &shared.lock().unwrap_or_else(|e| e.into_inner()).candidates,
+                                &candidate.id,
+                            );
+                            if let Some(peer) = peer {
+                                core.retry_tombstone(peer.clone(), Arc::clone(&stop));
+                                core.refresh_online(peer, Arc::clone(&stop), true);
+                            }
                         }
                     }
                 }
@@ -766,19 +789,34 @@ fn browse_loop(
             }
             _ => {}
         }
-        if last_rediscover.elapsed() >= REDISCOVER_INTERVAL {
+        let refresh_routes = last_rediscover.elapsed() >= Duration::from_secs(5)
+            && pairing
+                .as_ref()
+                .is_some_and(|core| core.take_endpoint_refresh_request());
+        if refresh_routes || last_rediscover.elapsed() >= REDISCOVER_INTERVAL {
             let snapshot = pairing.as_ref().map(|core| core.snapshot());
-            let missing = snapshot.as_ref().is_some_and(|snapshot| {
-                let state = shared.lock().unwrap_or_else(|e| e.into_inner());
-                snapshot.paired.iter().any(|peer| {
-                    !snapshot.online.contains(&peer.id)
-                        || !state
-                            .candidates
-                            .values()
-                            .any(|candidate| candidate.id == peer.discovery_id)
-                })
-            });
+            let missing = refresh_routes
+                || snapshot.as_ref().is_some_and(|snapshot| {
+                    let state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    snapshot.paired.iter().any(|peer| {
+                        !snapshot.online.contains(&peer.id)
+                            || !state
+                                .candidates
+                                .values()
+                                .any(|candidate| candidate.id == peer.discovery_id)
+                    })
+                });
             if missing {
+                if refresh_routes {
+                    diag::record(
+                        L::Information,
+                        E::EndpointRefreshRequested,
+                        R::Network,
+                        None,
+                        None,
+                        true,
+                    );
+                }
                 // Refresh only the DNS browse subscription, never trust, listeners or transfers.
                 let _ = daemon.stop_browse(SERVICE_TYPE);
                 match daemon.browse(SERVICE_TYPE) {
@@ -832,13 +870,25 @@ fn browse_loop(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .candidates
+                .clone();
+            let ids = candidates
                 .values()
-                .cloned()
-                .collect::<Vec<_>>();
-            for candidate in candidates {
+                .map(|candidate| candidate.id.clone())
+                .collect::<std::collections::BTreeSet<_>>();
+            for id in ids {
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
+                let mut peer = merged_peer(&candidates, &id).expect("known peer");
+                if let Some(core) = &pairing {
+                    peer = core.prioritize_peer(peer);
+                }
+                let mut candidate = candidates
+                    .values()
+                    .find(|candidate| candidate.id == id)
+                    .unwrap()
+                    .clone();
+                candidate.addresses = peer.addresses.clone();
                 let confirmed = probe(&candidate);
                 let success = confirmed.is_some();
                 if !success {
@@ -853,42 +903,30 @@ fn browse_loop(
                 }
                 let recovered = {
                     let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
-                    state
+                    let mut recovered = false;
+                    for cached in state
                         .candidates
-                        .get_mut(&candidate.service_name)
-                        .and_then(|cached| {
-                            if cached.addresses != candidate.addresses
-                                || cached.lost_at != candidate.lost_at
-                            {
-                                return None;
-                            }
-                            if let Some(address) = confirmed {
-                                cached.prefer(address);
-                            }
-                            Some(cached.record_probe(success))
-                        })
-                };
-                let Some(recovered) = recovered else {
-                    continue; // A newer resolution superseded this probe.
+                        .values_mut()
+                        .filter(|cached| cached.id == id)
+                    {
+                        let live =
+                            confirmed.is_some_and(|address| cached.addresses.contains(&address));
+                        if let Some(address) = confirmed {
+                            cached.prefer(address);
+                        }
+                        recovered |= cached.record_probe(live);
+                    }
+                    recovered
                 };
                 if let Some(core) = &pairing {
-                    core.retry_tombstone(
-                        OutboundPeer {
-                            discovery_id: candidate.id.clone(),
-                            addresses: candidate.addresses.clone(),
-                        },
-                        Arc::clone(&stop),
-                    );
-                    let mut addresses = candidate.addresses.clone();
+                    core.retry_tombstone(peer.clone(), Arc::clone(&stop));
                     if let Some(address) = confirmed {
-                        if let Some(index) = addresses.iter().position(|value| *value == address) {
-                            addresses.swap(0, index);
+                        if let Some(index) =
+                            peer.addresses.iter().position(|value| *value == address)
+                        {
+                            peer.addresses.swap(0, index);
                         }
                     }
-                    let peer = OutboundPeer {
-                        discovery_id: candidate.id.clone(),
-                        addresses,
-                    };
                     if recovered {
                         core.refresh_online(peer, Arc::clone(&stop), true);
                     } else {
@@ -995,6 +1033,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn aliases_merge_ports_and_prefer_new_resolution_without_mixing_devices() {
+        let make = |name: &str, id: &str, address: &str, age| Candidate {
+            id: id.into(),
+            name: "test".into(),
+            platform: "android".into(),
+            service_name: name.into(),
+            addresses: vec![address.parse().unwrap()],
+            reachable: false,
+            failed_probes: 0,
+            lost_at: None,
+            resolved_at: Instant::now() - age,
+        };
+        let candidates = BTreeMap::from([
+            (
+                "a-old".into(),
+                make("a-old", "one", "127.0.0.1:4000", Duration::from_secs(60)),
+            ),
+            (
+                "b-current".into(),
+                make("b-current", "one", "127.0.0.1:5000", Duration::ZERO),
+            ),
+            (
+                "c-duplicate".into(),
+                make("c-duplicate", "one", "127.0.0.1:5000", Duration::ZERO),
+            ),
+            (
+                "other".into(),
+                make("other", "two", "127.0.0.1:6000", Duration::ZERO),
+            ),
+        ]);
+        let peer = merged_peer(&candidates, "one").unwrap();
+        assert_eq!(
+            peer.addresses,
+            vec![
+                "127.0.0.1:5000".parse::<SocketAddr>().unwrap(),
+                "127.0.0.1:4000".parse().unwrap()
+            ]
+        );
+        assert!(merged_peer(&candidates, "missing").is_none());
+    }
+
+    #[test]
     fn two_isolated_local_peers_probe_and_disappear_when_stopped() {
         let first_id = "0123456789abcdef0123456789abcdef".to_string();
         let second_id = "fedcba9876543210fedcba9876543210".to_string();
@@ -1013,6 +1093,7 @@ mod tests {
             reachable: false,
             failed_probes: 0,
             lost_at: None,
+            resolved_at: Instant::now(),
         };
         assert_ne!(first_id, candidate.id);
         assert!(probe(&candidate).is_some());
@@ -1050,6 +1131,7 @@ mod tests {
             reachable: false,
             failed_probes: 0,
             lost_at: None,
+            resolved_at: Instant::now(),
         };
         assert!(candidate.record_probe(true));
         assert!(!candidate.record_probe(false));

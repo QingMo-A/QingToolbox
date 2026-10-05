@@ -5218,6 +5218,24 @@ mod tests {
     }
 
     #[test]
+    fn pdf_dialog_permissions_are_scoped_to_the_pdf_window() {
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/pdf.json")).unwrap();
+        assert_eq!(
+            capability["windows"],
+            serde_json::json!([module_window_label("qing.pdf")])
+        );
+        assert_eq!(
+            capability["permissions"],
+            serde_json::json!(["dialog:allow-open", "dialog:allow-save"])
+        );
+        let module: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/module.json")).unwrap();
+        assert_eq!(module["permissions"], serde_json::json!(["core:default"]));
+        assert!(capability.get("remote").is_none());
+    }
+
+    #[test]
     fn floating_badge_label_is_not_a_main_or_module_window() {
         assert_ne!(super::FLOATING_BADGE_WINDOW_LABEL, "main");
         assert!(module_id_from_window_label(super::FLOATING_BADGE_WINDOW_LABEL).is_none());

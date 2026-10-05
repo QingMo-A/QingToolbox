@@ -219,9 +219,9 @@ async function smoke() {
 
   moduleTarget = await openModuleCard('Qing PDF', 'qing.pdf')
   await waitFor(() => evaluate(moduleTarget, `({
-    workspace: Boolean(document.querySelector('.workspace')),
+    workspace: Boolean(document.querySelector('.pdf-workspace')),
     loading: document.querySelector('.runtime')?.textContent?.includes('正在准备') ?? true,
-    error: document.querySelector('.error-alert')?.textContent ?? '',
+    error: document.querySelector('.error-banner')?.textContent ?? '',
   })`).then((value) => value.workspace && !value.loading && !value.error), 12000)
   const pdfSnapshot = await evaluate(moduleTarget, `({ text: document.body.innerText })`)
   if (!String(pdfSnapshot?.text).includes('Qing PDF') || !String(pdfSnapshot?.text).includes('拼接')) {

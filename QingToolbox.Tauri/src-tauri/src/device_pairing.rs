@@ -23,6 +23,7 @@ const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const PROLOGUE: &[u8] = b"QingToolbox device pairing v1";
 const MANAGEMENT_PROLOGUE: &[u8] = b"QingToolbox device management v1";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const PAIR_TIMEOUT: Duration = Duration::from_secs(90);
 const PRESENCE_INTERVAL: Duration = Duration::from_secs(30);
 const PRESENCE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
@@ -181,6 +182,54 @@ struct PairState {
     ping_inflight: BTreeMap<String, Instant>,
     last_authenticated: BTreeMap<String, Instant>,
     reported_online: BTreeSet<String>,
+    preferred_endpoints: BTreeMap<String, (SocketAddr, Instant)>,
+    failed_endpoints: BTreeMap<(String, SocketAddr), Instant>,
+    endpoint_refresh_requested: bool,
+}
+
+impl PairState {
+    fn route_addresses(&mut self, key: &str, addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
+        self.preferred_endpoints
+            .retain(|_, (_, at)| at.elapsed() < PRESENCE_TTL);
+        self.failed_endpoints
+            .retain(|_, at| at.elapsed() < PRESENCE_RETRY_INTERVAL);
+        let preferred = self
+            .preferred_endpoints
+            .get(key)
+            .map(|(address, _)| *address);
+        let mut unique = Vec::new();
+        // A recent identity-checked ACK survives a temporary stale DNS answer. It remains
+        // a routing hint only: the next exchange still checks the persisted static key.
+        for address in preferred.into_iter().chain(addresses) {
+            if !unique.contains(&address) {
+                unique.push(address);
+            }
+        }
+        unique.sort_by_key(|address| {
+            (
+                self.failed_endpoints
+                    .contains_key(&(key.to_owned(), *address)),
+                Some(*address) != preferred,
+            )
+        });
+        unique.truncate(16);
+        unique
+    }
+
+    fn failed_endpoint(&mut self, key: &str, address: SocketAddr) {
+        self.failed_endpoints
+            .insert((key.to_owned(), address), Instant::now());
+        if self.failed_endpoints.len() > 256 {
+            let oldest = self
+                .failed_endpoints
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.failed_endpoints.remove(&oldest);
+            }
+        }
+    }
 }
 
 pub struct PairingCore {
@@ -277,6 +326,25 @@ impl PairingCore {
             revocations: state.tombstones.values().cloned().collect(),
             online: online.into_iter().collect(),
         }
+    }
+
+    /// Shared by discovery, management and transfer targeting. Hints never grant authorization.
+    pub fn prioritize_peer(&self, mut peer: OutboundPeer) -> OutboundPeer {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(key) = state
+            .records
+            .values()
+            .find(|record| record.discovery_id == peer.discovery_id)
+            .map(|record| record.id.clone())
+        {
+            peer.addresses = state.route_addresses(&key, peer.addresses);
+        }
+        peer
+    }
+
+    pub fn take_endpoint_refresh_request(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        std::mem::take(&mut state.endpoint_refresh_requested)
     }
 
     pub fn take_notifications(&self) -> Vec<ForwardedNotification> {
@@ -512,6 +580,8 @@ impl PairingCore {
         }
         state.batteries.remove(peer_id);
         state.last_authenticated.remove(peer_id);
+        state.preferred_endpoints.remove(peer_id);
+        state.failed_endpoints.retain(|(key, _), _| key != peer_id);
         state.last_ping.remove(peer_id);
         state.notices.push(DeviceNotice {
             id: random_id()?,
@@ -665,6 +735,9 @@ impl PairingCore {
         state.last_ping.clear();
         state.ping_inflight.clear();
         state.last_authenticated.clear();
+        state.preferred_endpoints.clear();
+        state.failed_endpoints.clear();
+        state.endpoint_refresh_requested = false;
     }
 
     pub fn begin_outbound(
@@ -751,6 +824,7 @@ impl PairingCore {
         stop: Arc<AtomicBool>,
     ) -> Result<(), String> {
         let mut last_error = None;
+        let peer = self.prioritize_peer(peer);
         for address in peer.addresses {
             if stop.load(Ordering::Acquire) {
                 return Err("设备发现已关闭。".to_string());
@@ -764,51 +838,68 @@ impl PairingCore {
                 Some(&endpoint),
                 true,
             );
-            if let Ok(mut stream) = TcpStream::connect_timeout(&address, HANDSHAKE_TIMEOUT) {
-                let result = (|| {
-                    stream
-                        .set_write_timeout(Some(HANDSHAKE_TIMEOUT))
-                        .map_err(|_| "设备连接超时设置失败。".to_string())?;
-                    stream
-                        .write_all(b"QDM1")
-                        .map_err(|_| "设备连接发送失败。".to_string())?;
-                    self.run_management(
-                        stream,
-                        true,
-                        Some((&peer.discovery_id, expected_key)),
-                        Some(action),
-                        Arc::clone(&stop),
-                    )
-                })();
-                match result {
-                    Err(error)
-                        if action == DeviceAction::Ping
-                            && matches!(diag::failure_reason(&error), R::Network) =>
-                    {
-                        // Only replay an idempotent ping. Never retry user approvals or an
-                        // identity/protocol failure against another address.
-                        diag::record(
-                            L::Warning,
-                            E::EndpointConnectFailed,
-                            R::Network,
-                            Some(expected_key),
-                            Some(&endpoint),
+            match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
+                Ok(mut stream) => {
+                    let result = (|| {
+                        stream
+                            .set_write_timeout(Some(HANDSHAKE_TIMEOUT))
+                            .map_err(|_| "设备连接超时设置失败。".to_string())?;
+                        stream
+                            .write_all(b"QDM1")
+                            .map_err(|_| "设备连接发送失败。".to_string())?;
+                        self.run_management(
+                            stream,
                             true,
-                        );
-                        last_error = Some(error);
+                            Some((&peer.discovery_id, expected_key)),
+                            Some(action),
+                            Arc::clone(&stop),
+                        )
+                    })();
+                    match result {
+                        Err(error)
+                            if action == DeviceAction::Ping
+                                && matches!(diag::failure_reason(&error), R::Network) =>
+                        {
+                            // Only replay an idempotent ping. Never retry user approvals or an
+                            // identity/protocol failure against another address.
+                            diag::record(
+                                L::Warning,
+                                E::EndpointConnectFailed,
+                                R::Network,
+                                Some(expected_key),
+                                Some(&endpoint),
+                                true,
+                            );
+                            last_error = Some(error);
+                            self.state
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .failed_endpoint(expected_key, address);
+                        }
+                        result => return result,
                     }
-                    result => return result,
                 }
-            } else {
-                diag::record(
-                    L::Warning,
-                    E::EndpointConnectFailed,
-                    R::Network,
-                    Some(expected_key),
-                    Some(&endpoint),
-                    true,
-                );
+                Err(error) => {
+                    diag::record(
+                        L::Warning,
+                        E::EndpointConnectFailed,
+                        diag::network_failure_reason(&error),
+                        Some(expected_key),
+                        Some(&endpoint),
+                        true,
+                    );
+                    self.state
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .failed_endpoint(expected_key, address);
+                }
             }
+        }
+        if action == DeviceAction::Ping && !stop.load(Ordering::Acquire) {
+            self.state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .endpoint_refresh_requested = true;
         }
         if action == DeviceAction::Disconnect {
             return self.revoke_offline(expected_key);
@@ -830,7 +921,8 @@ impl PairingCore {
         stream
             .set_write_timeout(Some(HANDSHAKE_TIMEOUT))
             .map_err(|e| e.to_string())?;
-        let endpoint = stream.peer_addr().ok().map(|address| address.to_string());
+        let remote_address = stream.peer_addr().ok();
+        let endpoint = remote_address.map(|address| address.to_string());
         let (handshake, remote) = handshake(
             &mut stream,
             &self.identity.private,
@@ -1094,6 +1186,23 @@ impl PairingCore {
         if result.is_ok() && !stop.load(Ordering::Acquire) {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if state.records.contains_key(&key) {
+                // The source port on an incoming TCP connection is ephemeral, not a listening port.
+                if initiator {
+                    if let Some(address) = remote_address {
+                        state
+                            .preferred_endpoints
+                            .insert(key.clone(), (address, Instant::now()));
+                        state.failed_endpoints.remove(&(key.clone(), address));
+                        diag::record(
+                            L::Information,
+                            E::EndpointAuthenticated,
+                            R::None,
+                            Some(&key),
+                            endpoint.as_deref(),
+                            true,
+                        );
+                    }
+                }
                 state.last_authenticated.insert(key, Instant::now());
             }
         }
@@ -1195,6 +1304,8 @@ impl PairingCore {
         }
         state.batteries.remove(peer_id);
         state.last_authenticated.remove(peer_id);
+        state.preferred_endpoints.remove(peer_id);
+        state.failed_endpoints.retain(|(key, _), _| key != peer_id);
         state.last_ping.remove(peer_id);
         state.notices.push(DeviceNotice {
             id: random_id()?,
@@ -1991,7 +2102,60 @@ mod tests {
             .unwrap();
         bad.join().unwrap();
         good.join().unwrap();
-        assert_eq!(first.snapshot().online, vec![key]);
+        assert_eq!(first.snapshot().online, vec![key.clone()]);
+        let peer = first.prioritize_peer(OutboundPeer {
+            discovery_id: second.discovery_id.clone(),
+            addresses: vec![broken_address, healthy_address],
+        });
+        assert_eq!(
+            peer.addresses[0], healthy_address,
+            "learn the fully authenticated port"
+        );
+        assert!(
+            second.state.lock().unwrap().preferred_endpoints.is_empty(),
+            "incoming source ports must never be cached as listening ports"
+        );
+        assert!(
+            first.take_endpoint_refresh_request(),
+            "failure requests a DNS refresh without resetting trust"
+        );
+        assert!(!first.take_endpoint_refresh_request());
+    }
+
+    #[test]
+    fn routing_hints_are_bounded_scoped_and_expire_without_authentication() {
+        let old: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+        let current: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        let mut state = PairState::default();
+        state
+            .preferred_endpoints
+            .insert("one".into(), (current, Instant::now()));
+        assert_eq!(
+            state.route_addresses("one", vec![old, current, old]),
+            vec![current, old]
+        );
+        assert_eq!(
+            state.route_addresses("two", vec![old, current]),
+            vec![old, current]
+        );
+        assert_eq!(state.route_addresses("one", vec![old]), vec![current, old]);
+        state.failed_endpoint("one", current);
+        assert_eq!(
+            state.route_addresses("one", vec![old, current]),
+            vec![old, current]
+        );
+        state
+            .preferred_endpoints
+            .insert("one".into(), (current, Instant::now() - PRESENCE_TTL));
+        state.failed_endpoints.clear();
+        assert_eq!(
+            state.route_addresses("one", vec![old, current]),
+            vec![old, current]
+        );
+        for port in 1000..1400 {
+            state.failed_endpoint("one", SocketAddr::new(old.ip(), port));
+        }
+        assert!(state.failed_endpoints.len() <= 256);
     }
 
     #[test]

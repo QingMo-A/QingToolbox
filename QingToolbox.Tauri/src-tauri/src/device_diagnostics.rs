@@ -31,6 +31,8 @@ pub(crate) enum Event {
     DiscoveryRefresh,
     EndpointConnectStarted,
     EndpointConnectFailed,
+    EndpointAuthenticated,
+    EndpointRefreshRequested,
     HandshakeTransportFailed,
     ManagementAckFailed,
     IncomingManagementFailed,
@@ -75,6 +77,10 @@ pub(crate) enum Reason {
     SessionInactive,
     Unexpected,
     EndpointExpired,
+    ConnectTimeout,
+    ConnectionRefused,
+    NetworkUnreachable,
+    ConnectionReset,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -357,6 +363,20 @@ pub(crate) fn snapshot() -> Vec<SessionLogEntry> {
 }
 
 /// Classification only: the supplied error itself is never retained or displayed in diagnostics.
+pub(crate) fn network_failure_reason(error: &io::Error) -> Reason {
+    match error.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => Reason::ConnectTimeout,
+        io::ErrorKind::ConnectionRefused => Reason::ConnectionRefused,
+        io::ErrorKind::NetworkUnreachable | io::ErrorKind::HostUnreachable => {
+            Reason::NetworkUnreachable
+        }
+        io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted => {
+            Reason::ConnectionReset
+        }
+        _ => Reason::Network,
+    }
+}
+
 pub(crate) fn failure_reason(error: &str) -> Reason {
     if error.contains("身份") || error.contains("未配对") {
         Reason::IdentityMismatch
@@ -376,6 +396,30 @@ pub(crate) fn failure_reason(error: &str) -> Reason {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn connection_failures_have_typed_reasons_and_no_raw_error_text() {
+        assert!(matches!(
+            network_failure_reason(&io::Error::from(io::ErrorKind::ConnectionRefused)),
+            Reason::ConnectionRefused
+        ));
+        assert!(matches!(
+            network_failure_reason(&io::Error::from(io::ErrorKind::TimedOut)),
+            Reason::ConnectTimeout
+        ));
+        assert!(matches!(
+            network_failure_reason(&io::Error::from(io::ErrorKind::HostUnreachable)),
+            Reason::NetworkUnreachable
+        ));
+        let entry = Entry::new(
+            Level::Information,
+            Event::EndpointAuthenticated,
+            Reason::None,
+            Some("identity"),
+            Some("127.0.0.1:5000"),
+        );
+        assert!(entry.valid());
+        assert!(!serde_json::to_string(&entry).unwrap().contains("127.0.0.1"));
+    }
     #[test]
     fn metadata_is_hashed_and_disk_schema_rejects_raw_identifiers() {
         let mut entry = Entry::new(
