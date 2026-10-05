@@ -737,9 +737,13 @@ fn summarize(body: Option<&str>) -> String {
     };
     let plain = body.replace(['\r', '\n'], " ").replace(['#', '*', '`'], "");
     let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut result = plain.chars().take(MAX_TEXT_CHARS).collect::<String>();
-    if plain.chars().count() > MAX_TEXT_CHARS {
-        result.truncate(MAX_TEXT_CHARS.saturating_sub(1));
+    let mut chars = plain.chars();
+    let mut result = chars.by_ref().take(MAX_TEXT_CHARS).collect::<String>();
+    if chars.next().is_some() {
+        // The limit counts Unicode scalar values, not UTF-8 bytes. Pop one
+        // complete character to reserve space for the ellipsis; byte-indexed
+        // String::truncate can panic on Chinese/emoji release notes.
+        result.pop();
         result.push('…');
     }
     result
@@ -2076,10 +2080,10 @@ mod tests {
     }
     use super::{
         cache_paths, download_official_release, is_running_version, is_true_unc_path,
-        parse_releases, parse_sidecar, parse_version, select_best_release,
+        parse_releases, parse_sidecar, parse_version, select_best_release, summarize,
         update_handoff_token_from_args, update_handoff_token_matches, validate_release_for_handoff,
         verify_cached, DownloadFailure, HostUpdateSnapshot, HostUpdateState, InstallFailure,
-        UPDATE_HANDOFF_ARGUMENT_PREFIX,
+        MAX_TEXT_CHARS, UPDATE_HANDOFF_ARGUMENT_PREFIX,
     };
     use std::{
         fs,
@@ -2386,6 +2390,90 @@ mod tests {
         let selected = select_best_release(&records, &current).expect("candidate");
         assert_eq!(selected.version, "0.2.10-alpha");
         assert!(selected.summary.contains("New features"));
+    }
+
+    #[test]
+    fn release_summary_preserves_short_text_and_normalizes_markdown_whitespace() {
+        assert_eq!(summarize(None), "");
+        assert_eq!(summarize(Some("")), "");
+        assert_eq!(summarize(Some(" \r\n\t ")), "");
+        assert_eq!(
+            summarize(Some("# 更新说明\r\n\n **中文** `emoji🙂`\t功能  ")),
+            "更新说明 中文 emoji🙂 功能"
+        );
+    }
+
+    #[test]
+    fn release_summary_truncates_unicode_by_characters_including_ellipsis() {
+        for alphabet in ["a", "中", "🙂", "é", "日本語", "Q青é🙂e\u{301}"] {
+            for length in [
+                0,
+                1,
+                MAX_TEXT_CHARS - 1,
+                MAX_TEXT_CHARS,
+                MAX_TEXT_CHARS + 1,
+                1024,
+            ] {
+                let body = alphabet.chars().cycle().take(length).collect::<String>();
+                let summary = summarize(Some(&body));
+                let expected = if length > MAX_TEXT_CHARS {
+                    let mut prefix = body.chars().take(MAX_TEXT_CHARS - 1).collect::<String>();
+                    prefix.push('…');
+                    prefix
+                } else {
+                    body
+                };
+                assert_eq!(summary, expected, "alphabet={alphabet:?}, length={length}");
+                assert!(summary.chars().count() <= MAX_TEXT_CHARS);
+            }
+        }
+    }
+
+    #[test]
+    fn actual_034_release_notes_are_safe_for_an_older_hosts_update_check() {
+        // This published Chinese body crashed 0.3.3 on startup at a byte
+        // truncation boundary. Exercise parsing, selection and the UI snapshot
+        // together, without network access or changing installed settings.
+        let body = include_str!("../../../docs/releases/0.3.4-alpha.md");
+        let json = serde_json::json!([{
+            "tag_name": "v0.3.4-alpha",
+            "draft": false,
+            "prerelease": true,
+            "published_at": "2026-10-04T16:26:35Z",
+            "body": body,
+            "assets": [
+                {
+                    "id": 610177292,
+                    "name": "QingToolbox-0.3.4-alpha-win-x64-tauri-setup.exe",
+                    "browser_download_url": "https://github.com/QingMo-A/QingToolbox/releases/download/v0.3.4-alpha/QingToolbox-0.3.4-alpha-win-x64-tauri-setup.exe",
+                    "size": 3782032
+                },
+                {
+                    "id": 610177290,
+                    "name": "QingToolbox-0.3.4-alpha-win-x64-tauri-setup.exe.sha256",
+                    "browser_download_url": "https://github.com/QingMo-A/QingToolbox/releases/download/v0.3.4-alpha/QingToolbox-0.3.4-alpha-win-x64-tauri-setup.exe.sha256",
+                    "size": 115
+                }
+            ]
+        }]).to_string();
+        let records = parse_releases(&json).expect("actual release payload");
+        let current = parse_version("0.3.3-alpha").expect("previous installed host");
+        let release = select_best_release(&records, &current).expect("update candidate");
+        assert_eq!(release.version, "0.3.4-alpha");
+        assert_eq!(release.summary.chars().count(), MAX_TEXT_CHARS);
+        assert!(release.summary.ends_with('…'));
+
+        let mut state = HostUpdateState::new("0.3.3-alpha", "initial");
+        let generation = state.begin_check("check");
+        let checked = state.finish_check(generation, "0.3.3-alpha", "checked", Ok(Some(release)));
+        assert_eq!(checked.state, "UpdateAvailable");
+        assert_eq!(checked.latest_version, "0.3.4-alpha");
+        assert!(checked.show_banner);
+        assert!(checked.can_download);
+        assert_eq!(checked.summary.chars().count(), MAX_TEXT_CHARS);
+        let serialized = serde_json::to_string(&checked).expect("valid UTF-8 snapshot");
+        let decoded: HostUpdateSnapshot = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(decoded.summary, checked.summary);
     }
 
     #[test]
