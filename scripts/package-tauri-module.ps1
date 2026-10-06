@@ -30,6 +30,7 @@ $buildScripts = @{
     'qing.windowtopmost' = 'build-tauri-windowtopmost.ps1'
     'qing.powerguard' = 'build-tauri-powerguard.ps1'
     'qing.screenpin' = 'build-tauri-screenpin.ps1'
+    'qing.liveactivity' = 'build-tauri-liveactivity.ps1'
 }
 if (-not $SkipBuild) {
     $scriptName = $buildScripts[$ModuleId]

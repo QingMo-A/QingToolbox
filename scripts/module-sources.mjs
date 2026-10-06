@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 export const moduleDirectories = Object.freeze({
   canary: 'Canary', launcher: 'Launcher', pdf: 'QingPdf',
   texttools: 'TextTools', windowtopmost: 'WindowTopmost',
-  powerguard: 'PowerGuard', screenpin: 'ScreenPin',
+  powerguard: 'PowerGuard', screenpin: 'ScreenPin', liveactivity: 'LiveActivity',
 })
 const hostRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
