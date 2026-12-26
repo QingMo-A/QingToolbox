@@ -5,7 +5,6 @@
     <string name="nav_modules">模块</string>
     <string name="nav_devices">设备</string>
     <string name="device_hub_devices">设备</string>
-    <string name="device_hub_transfer">文件传输</string>
     <string name="device_hub_open">打开</string>
     <string name="device_hub_discoverable">已在局域网中可发现</string>
     <string name="device_hub_offline">设备发现已关闭</string>
@@ -14,7 +13,6 @@
     <string name="device_hub_unpaired">未配对</string>
     <string name="device_hub_intimate">亲密设备</string>
     <string name="device_hub_connected">连接设备</string>
-    <string name="device_hub_none_paired">暂无设备</string>
     <string name="device_hub_nearby_unverified">附近发现 · 未验证在线</string>
     <string name="device_hub_not_seen">附近未发现</string>
     <string name="device_hub_peer_online">在线</string>
@@ -65,6 +63,9 @@
     <string name="device_hub_error_start">无法启动设备发现，请检查局域网连接。</string>
     <string name="device_hub_error_advertise">无法向附近设备广播这台手机。</string>
     <string name="device_hub_error_search">无法搜索设备，请检查 Wi-Fi 和局域网权限。</string>
+    <string name="device_hub_no_paired_title">还没有配对设备</string>
+    <string name="device_hub_no_paired_body">在下方「附近设备」中完成配对后，即可互传文件、共享通知。</string>
+    <string name="device_hub_more_actions">更多操作</string>
     <string name="nav_settings">设置</string>
     <string name="back">返回</string>
     <string name="clear">清空</string>
@@ -76,6 +77,10 @@
 
     <string name="home_welcome_title">欢迎使用 QingToolbox</string>
     <string name="home_status_line">%1$s · 已安装模块 %2$d 个</string>
+    <string name="home_modules_manage">管理</string>
+
+    <string name="edition_standard">普通版</string>
+    <string name="edition_enhanced">增强版</string>
 
     <string name="modules_search_placeholder">搜索模块</string>
     <string name="modules_filter_all">全部</string>
@@ -105,6 +110,9 @@
     <string name="modules_detail_capabilities">申请的权限</string>
     <string name="modules_detail_no_capabilities">此模块不申请访问任何设备能力。</string>
     <string name="modules_runtime_web">Web 模块</string>
+    <string name="modules_enhanced_required_title">需要增强版</string>
+    <string name="modules_enhanced_required_body">此模块需要 Root 权限。请先在设置中为 QingToolbox 授予超级用户权限，再加载此模块。</string>
+    <string name="modules_open_settings">前往设置</string>
 
     <string name="module_error_archive_too_large">模块包过大。</string>
     <string name="module_error_archive_unreadable">无法读取模块包。</string>
@@ -124,6 +132,7 @@
     <string name="capability_graphics_qr">生成二维码图片</string>
     <string name="capability_graphics_share">通过系统分享面板发送图片</string>
     <string name="capability_clipboard_write">写入剪贴板</string>
+    <string name="capability_root">以 Root 身份执行特权操作（%1$s）</string>
 
     <string name="devices_no_connected">暂无已连接设备</string>
     <string name="devices_cross_future">跨设备连接将在后续里程碑中提供。</string>
@@ -149,12 +158,20 @@
     <string name="qing_transfer_android">Android</string>
     <string name="qing_transfer_send_file">发送文件</string>
     <string name="qing_transfer_send_confirm_title">确认发送文件</string>
-    <string name="qing_transfer_send_confirm_body">向 %1$s 发送 %2$s（%3$d 字节）？</string>
+    <string name="qing_transfer_send_confirm_body">向 %1$s 发送 %2$s（%3$s）？</string>
     <string name="qing_transfer_choose_file">选择要发送的文件</string>
     <string name="qing_transfer_incoming_file_title">收到文件</string>
-    <string name="qing_transfer_incoming_file_body">%1$s 想要发送 %2$s（%3$d 字节）。</string>
+    <string name="qing_transfer_incoming_file_body">%1$s 想要发送 %2$s（%3$s）。</string>
     <string name="qing_transfer_save_file">选择保存位置</string>
-    <string name="qing_transfer_transfer_progress">%1$s：%2$d / %3$d 字节</string>
+    <string name="qing_transfer_transfer_progress">%1$s：%2$s / %3$s</string>
+    <string name="qing_transfer_receiving">正在接收文件</string>
+    <string name="qing_transfer_sending">正在发送文件</string>
+    <string name="qing_transfer_receive_notification_channel">文件接收结果</string>
+    <string name="qing_transfer_auto_receive_success">文件接收成功</string>
+    <string name="qing_transfer_auto_receive_failed">自动接收失败</string>
+    <string name="qing_transfer_receive_result_body">来自 %1$s：%2$s（%3$s）</string>
+    <string name="qing_transfer_receive_failure_hint">请检查接收目录的权限和设备连接。</string>
+    <string name="qing_transfer_receive_notification_permission">请允许工具箱通知，以显示自动接收的结果。</string>
     <string name="qing_transfer_completed">传输完成：%1$s</string>
     <string name="qing_transfer_success">传输成功</string>
     <string name="qing_transfer_close">关闭</string>
@@ -174,18 +191,27 @@
     <string name="qing_transfer_auto_accept_hint">仅当启用默认文件夹、已配置且可写时自动接受；否则每次都会请求确认。</string>
 
     <string name="settings_appearance">外观</string>
-    <string name="settings_appearance_body">主题与控件的视觉风格</string>
     <string name="settings_theme">主题</string>
     <string name="settings_theme_current">当前：%1$s</string>
     <string name="settings_theme_choose_title">选择主题</string>
     <string name="settings_theme_preview">实时预览</string>
-    <string name="settings_theme_count">共 %1$d 套</string>
     <string name="settings_language">语言</string>
-    <string name="settings_language_body">界面文字的显示语言</string>
     <string name="settings_language_current">%1$s</string>
     <string name="settings_about">关于</string>
-    <string name="settings_about_body">本地优先的双端工具箱</string>
-    <string name="settings_shell_contract">外壳只搭框架，功能以模块导入。</string>
+    <string name="settings_about_product">QingToolbox</string>
+    <string name="settings_about_author">作者：QingMo-A</string>
+    <string name="settings_about_repository">仓库：%1$s</string>
+
+    <string name="settings_debug">调试</string>
+    <string name="settings_debug_send_notification">发送测试通知</string>
+    <string name="settings_debug_send_notification_body">由 QingToolbox 自身发出一条通知</string>
+    <string name="debug_notification_channel">调试</string>
+    <string name="debug_notification_title">QingToolbox 调试</string>
+    <string name="debug_notification_body">这条通知由 QingToolbox 自身发出。</string>
+    <string name="debug_notification_sent">已发送测试通知</string>
+    <string name="debug_notification_blocked">QingToolbox 的通知权限未开启，请在系统设置中允许。</string>
+    <string name="debug_mode_enabled">已开启调试模式</string>
+    <string name="debug_mode_disabled">已关闭调试模式</string>
 
     <string name="language_choose_title">应用语言</string>
     <string name="language_follow_system">跟随系统</string>
@@ -203,4 +229,59 @@
     <string name="open_item_content_description">打开%1$s</string>
     <string name="preview_primary">主色</string>
     <string name="preview_secondary">辅色</string>
+    <string name="device_logs_title">设备互联日志</string>
+    <string name="device_logs_open">查看日志</string>
+    <string name="device_logs_summary">发现、握手、通知转发与文件传输</string>
+    <string name="device_logs_all">全部</string>
+    <string name="device_logs_errors">警告 / 错误</string>
+    <string name="device_logs_empty">暂无匹配的日志</string>
+    <string name="device_logs_clear">清空</string>
+    <string name="device_logs_export">导出</string>
+    <string name="device_logs_close">关闭</string>
+    <string name="device_logs_export_failed">日志文件保存失败。</string>
+    <string name="device_logs_storage_failed">日志保存或清空失败，仍可导出当前显示的记录。</string>
+    <string name="qing_transfer_device_title">%1$s · 文件传输</string>
+    <string name="qing_transfer_choose_files">选择文件</string>
+    <string name="qing_transfer_drop_hint">可将一个或多个文件拖到窗口任意位置</string>
+    <string name="qing_transfer_drop_release">松开，加入发送队列</string>
+    <string name="qing_transfer_queue_limit">最多同时排队 100 个文件，超出的文件未加入。</string>
+    <string name="qing_transfer_queued">排队中</string>
+    <string name="qing_transfer_remove_queued">移除</string>
+    <string name="qing_transfer_waiting_file">等待对方接收…</string>
+    <string name="device_command_enable">开启局域网设备指令</string>
+    <string name="device_command_disable">关闭局域网设备指令</string>
+    <string name="device_command_action">设备指令</string>
+    <string name="device_command_title">%1$s · 设备指令</string>
+    <string name="device_command_capabilities">支持的指令</string>
+    <string name="device_command_info">设备信息</string>
+    <string name="device_command_battery">电量</string>
+    <string name="device_command_failed">查询失败，请检查配对、局域网连接和两端版本。</string>
+    <string name="device_command_open_title">打开应用？</string>
+    <string name="device_adb_setup_title">无线调试设置请求</string>
+    <string name="device_adb_setup_notice">%1$s 请求配置无线调试。点此打开开发者选项，你可以在系统设置中决定是否继续。</string>
+    <string name="device_adb_setup_allow">允许请求无线调试设置</string>
+    <string name="device_adb_setup_revoke">撤销无线调试请求权限</string>
+    <string name="device_adb_setup_allow_body">允许 %1$s 向此手机发送打开无线调试设置的通知？仍需启用「局域网指令」。开启调试及配对均由你在 Android 系统中确认。</string>
+    <string name="device_adb_setup_revoke_body">禁止 %1$s 再发请求？如需撤销以前在 Android 中授予的 ADB 权限，请在无线调试设置中忘记该电脑。</string>
+    <string name="device_command_apk_title">接收 APK 安装请求？</string>
+    <string name="device_command_apk_body">%1$s 请求发送 %2$s（%3$s）。安装前还需要你在 Android 系统安装器中确认。</string>
+    <string name="device_command_apk_permission_help">请先在系统设置中允许 QingToolbox 请求安装应用，再返回这里。</string>
+    <string name="device_command_apk_permission">打开权限设置</string>
+    <string name="device_command_apk_receive">接收 APK</string>
+    <string name="device_command_apk_ready_title">APK 已接收</string>
+    <string name="device_command_apk_ready_body">已收到 %1$s。请在 Android 系统安装器中核对应用后确认。</string>
+    <string name="device_command_apk_system_confirm">打开系统安装器</string>
+    <string name="device_command_open_body">%1$s 请求打开 %2$s。</string>
+    <string name="device_command_open_confirm">打开应用</string>
+    <string name="home_summary">%1$s   ·   已安装 %2$d   ·   已加载 %3$d</string>
+    <string name="lan_commands">局域网设备指令</string>
+    <string name="lan_commands_hint">允许接收设备指令和电脑远控请求</string>
+    <string name="control_pc">控制电脑</string>
+    <string name="remote_accept">自动接受这台电脑控制</string>
+    <string name="remote_manual">每次查看和操作手机前都需确认</string>
+    <string name="remote_commands_off">已暂停 · 请先开启上方的局域网设备指令</string>
+    <string name="remote_wifi">需手动确认 · 请检查系统无线调试是否开启</string>
+    <string name="remote_notice">需手动确认 · 请允许工具箱发送远控状态通知</string>
+    <string name="remote_locked">手机锁屏时需要手动确认</string>
+    <string name="remote_ready">解锁时自动同意，可从通知栏结束控制</string>
 </resources>

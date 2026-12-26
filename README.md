@@ -17,7 +17,7 @@
 [![Material 3](https://img.shields.io/badge/Material%203-M3-757575?style=flat-square&logo=materialdesign&logoColor=white)](https://m3.material.io/)
 [![AGP](https://img.shields.io/badge/AGP-8.6.1-3DDC84?style=flat-square&logo=gradle&logoColor=white)](https://developer.android.com/build)
 
-[![Unit tests](https://img.shields.io/badge/unit%20tests-79%20passing-brightgreen?style=flat-square)](#测试)
+[![Unit tests](https://img.shields.io/badge/unit%20tests-86%20passing-brightgreen?style=flat-square)](#测试)
 [![Modules](https://img.shields.io/badge/modules-4%20official-8957E5?style=flat-square)](android_modules)
 [![Branch](https://img.shields.io/badge/branch-toolbox--android-lightgrey?style=flat-square)](https://github.com/QingMo-A/QingToolbox/tree/toolbox-android)
 
@@ -88,6 +88,13 @@ QingToolbox Android 是 QingToolbox 的移动端外壳，与 Windows 桌面宿�
 - 简体中文与英文界面，可跟随系统或手动指定。
 - 目的地之间无过渡动画：交叉淡入会在整段动画期间保留上一屏，使切换读起来像卡顿而非精致。
 - 所有界面字符串均为资源引用，中英两套语言同步维护（由测试强制）。
+
+**普通版与增强版**
+
+- 版本由 Root 状态决定，而不是由用户挑选：本应用持有 Root shell 时为**增强版**，其余情况一律为**普通版**。增强版是普通版的超集，普通版的全部功能无需 Root。
+- 版本会自己升降：启动时与每次回到前台都会申请一次 Root，拿到 Root 即升级为增强版，界面不提供手动切换。升级后不会降级，除非再次检测时已经拿不到 Root——此时增强版模块会被卸载并回到普通版。
+- 首页与模块页顶栏、设置页顶部显示当前版本标识。
+- 支持 Magisk、KernelSU、APatch：后两者对未授权应用隐藏 `su`，因此检测直接执行 `su -c id`，不依赖 `su` 文件是否可见。
 
 **模块运行时**
 
@@ -217,6 +224,7 @@ adb install -r app/build/outputs/apk/debug/build-<时间戳>.apk
 | `graphics.qr` | 生成二维码 |
 | `graphics.share` | 调起系统分享（异步） |
 | `clipboard.write` | 写入剪贴板 |
+| `root.*` | **保留命名空间**：需要 Root 的能力。声明任一 `root.*` 的模块标记为「增强版」，普通版下不可加载；能力桥上**尚无**任何 `root.*` 方法 |
 
 `host.info` 与 `toast.show` 对模块始终可用，无需声明。
 
@@ -256,9 +264,10 @@ QingToolbox/
 │  │  ├─ QingComponents.kt         通用 UI 组件
 │  │  ├─ QingAppearanceStyle.kt    各主题的几何与配色定义
 │  │  ├─ MobileModule*.kt          模块清单、存储、运行时、能力桥
+│  │  ├─ RootAccess.kt             Root 检测与普通版 / 增强版判定
 │  │  └─ QingTransfer*.kt          发现、协议、连接、元数据、会话
 │  ├─ app/src/main/assets/shell/   注入到每个模块页的宿主资源
-│  ├─ app/src/test/                单元测试（19 个测试类）
+│  ├─ app/src/test/                单元测试（23 个测试类）
 │  └─ docs/                        移动端专项文档
 ├─ android_modules/                # 官方 Android 模块包（.qmod）与目录
 ├─ plans/                          # 编号实现计划索引
@@ -278,12 +287,13 @@ QingToolbox/
 gradle :app:testDebugUnitTest
 ```
 
-当前 **72 个用例，19 个测试类**，全部通过。覆盖范围：
+当前 **86 个用例，23 个测试类**，全部通过。覆盖范围：
 
 | 领域 | 测试类 |
 | --- | --- |
 | 模块包契约与清单校验 | `MobileModulePackageTest`、`PackagedAndroidModulesTest` |
 | 模块搜索与筛选 | `MobileModuleQueryTest` |
+| 版本判定与 Root 结果解析 | `ToolboxEditionTest` |
 | 能力规则 | `MobileModulePackageTest` |
 | 零依赖 JSON 读写 | `MobileJsonTest` |
 | QingTransfer 协议与元数据 | `QingTransferProtocolTest`、`QingTransferMetadataTest` |
@@ -317,6 +327,7 @@ gradle :app:testDebugUnitTest
 - 局域网设备发现与配对：mDNS 发现，配对要求两端显示同一个 8 位码并完成 Noise 握手，信任记录由 Android Keystore 包裹后落盘
 - 把本机通知转发到已配对的亲密 Windows 设备；通知读取权限由系统设置单独授予，配对本身不隐含该权限
 - 存在配对关系时以前台服务维持设备会话，进出「设备」页与传输页不会中断在线状态
+- Root 检测与普通版 / 增强版标识；声明 `root.*` 能力的模块在普通版下不可加载，失去 Root 时自动卸载
 
 **尚未实现**
 
@@ -324,7 +335,7 @@ gradle :app:testDebugUnitTest
 - 原生（进程外 DEX）模块通道
 - 模块更新、云端或账号同步、远程控制
 - 通知转发的开机自启：当前只在 App 启动时检查配对并起前台服务
-- Root 或 hook 框架类能力
+- 具体的 Root 或 hook 框架类能力：版本判定与 `root.*` 命名空间已预留，但能力桥上还没有任何需要 Root 的方法
 
 ## 文档地图
 
@@ -354,6 +365,7 @@ gradle :app:testDebugUnitTest
 - 模块页面只能读取自身包内资源，跨主机请求被拒绝，因此模块在结构上离线。
 - 导入时校验清单元数据与载荷摘要，包写入应用私有目录。
 - 模块无法自行获取系统权限，全部系统访问经宿主能力桥转发。
+- Root 在启动与回到前台时自动申请；判定以 `su -c id` 返回 uid 0 且正常退出为准，单凭退出码不算授权。
 
 **明确不是安全机制的部分**
 

@@ -33,6 +33,18 @@ object MobileModuleCapabilities {
     /** Methods that answer later, once the user or the system has replied. */
     val ASYNC_METHODS = setOf("file.hash", "graphics.share")
 
+    /**
+     * Namespace reserved for capabilities that need a root shell.
+     *
+     * No `root.*` method exists on the bridge yet, so a call to one is refused like any other
+     * unknown method. Declaring one already matters, though: it marks the module as needing the
+     * Enhanced edition, and the shell will not load it without root. A root-only module thus
+     * says what it needs up front instead of failing once it runs.
+     */
+    const val ROOT_NAMESPACE = "root."
+
+    fun requiresRoot(capability: String): Boolean = capability.startsWith(ROOT_NAMESPACE)
+
     /** Human label for a declared capability, or `null` when the shell does not know it. */
     @StringRes
     fun labelRes(capability: String): Int? = when (capability) {

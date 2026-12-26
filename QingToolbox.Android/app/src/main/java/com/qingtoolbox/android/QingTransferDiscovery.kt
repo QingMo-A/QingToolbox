@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.InetAddress
@@ -72,6 +73,12 @@ class QingTransferDiscovery(
     private val nsd = appContext.getSystemService(NsdManager::class.java)
     private val peers = QingTransferPeerTable()
     private val resolving = ConcurrentHashMap.newKeySet<String>()
+    private val knownServices = ConcurrentHashMap<String, NsdServiceInfo>()
+    private val resolutionRetry = DeviceResolutionRetry()
+    private val retainedUntil = ConcurrentHashMap<String, Long>()
+    private var recoveryJob: Job? = null
+    @Volatile private var generation = 0
+    @Volatile private var discoveryRefreshPending = false
     private val resolveListeners = ConcurrentHashMap<String, NsdManager.ResolveListener>()
     private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val probeJobs = ConcurrentHashMap<String, Job>()
@@ -86,7 +93,7 @@ class QingTransferDiscovery(
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private var multicastLock: WifiManager.MulticastLock? = null
-    private var active = false
+    @Volatile private var active = false
     private val owners = HashSet<String>()
     private var localPort = 0
     @Volatile
@@ -106,11 +113,13 @@ class QingTransferDiscovery(
     fun start() {
         if (active) return
         active = true
+        generation++
         onStateChanged(QingTransferDiscoveryState.SEARCHING)
         openEphemeralListener()
         acquireLegacyMulticastLock()
         startDiscovery()
         startAdvertisement()
+        startRecovery()
     }
 
     @Synchronized
@@ -123,6 +132,13 @@ class QingTransferDiscovery(
             return
         }
         active = false
+        generation++
+        recoveryJob?.cancel()
+        recoveryJob = null
+        resolutionRetry.clear()
+        knownServices.clear()
+        retainedUntil.clear()
+        discoveryRefreshPending = false
         registrationListener?.let { runCatching { nsd?.unregisterService(it) } }
         discoveryListener?.let { runCatching { nsd?.stopServiceDiscovery(it) } }
         stopOutstandingResolutions()
@@ -177,9 +193,10 @@ class QingTransferDiscovery(
             trustedAddressHints[normalizedId] = normalizedAddress
             resolvedPeers.values
                 .filter { it.deviceId?.lowercase() == normalizedId }
-                .forEach { peer -> upsertPeer(peer.copy(
-                    addresses = (listOf(normalizedAddress) + peer.addresses).distinct(),
-                )) }
+                .forEach { peer ->
+                    val updated = peer.copy(addresses = (listOf(normalizedAddress) + peer.addresses).distinct())
+                    if (resolvedPeers.replace(peer.serviceName, peer, updated)) upsertPeer(updated)
+                }
         }
     }
 
@@ -208,7 +225,6 @@ class QingTransferDiscovery(
     }
 
     private fun acquireLegacyMulticastLock() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return
         val wifi = appContext.getSystemService(WifiManager::class.java) ?: return
         runCatching {
             multicastLock = wifi.createMulticastLock("qingtransfer-discovery").apply {
@@ -220,6 +236,7 @@ class QingTransferDiscovery(
 
     private fun startAdvertisement() {
         val manager = nsd ?: return
+        val currentGeneration = generation
         if (localPort !in 1..65535) return
         val friendlyName = QingTransferMetadata.sanitizeName(Build.MODEL)
         val info = NsdServiceInfo().apply {
@@ -234,15 +251,17 @@ class QingTransferDiscovery(
         }
         expectedServiceName = QingTransferMetadata.fullServiceName(friendlyName)
         val listener = object : NsdManager.RegistrationListener {
+            private fun current() = active && generation == currentGeneration && registrationListener === this
             override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
-                if (!active) return
+                if (!current()) return
                 actualServiceName = QingTransferMetadata.fullServiceName(serviceInfo.serviceName)
                 expectedServiceName = null
                 removePeer(actualServiceName!!)
             }
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                if (!current()) return
                 expectedServiceName = null
-                if (active) onStateChanged(QingTransferDiscoveryState.ERROR)
+                onStateChanged(QingTransferDiscoveryState.ERROR)
             }
             override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) = Unit
             override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
@@ -255,30 +274,61 @@ class QingTransferDiscovery(
                 manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
             }
         }
-            .onFailure { if (active) onStateChanged(QingTransferDiscoveryState.ERROR) }
+            .onFailure {
+                if (active && generation == currentGeneration && registrationListener === listener)
+                    onStateChanged(QingTransferDiscoveryState.ERROR)
+            }
     }
 
     private fun startDiscovery() {
         val manager = nsd ?: return
+        val currentGeneration = generation
         val listener = object : NsdManager.DiscoveryListener {
+            private fun current() = active && generation == currentGeneration && discoveryListener === this
             override fun onDiscoveryStarted(serviceType: String) = Unit
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (!active || !serviceInfo.serviceType.contains(QingTransferMetadata.serviceType, ignoreCase = true)) return
+                if (!current() || !serviceInfo.serviceType.contains(QingTransferMetadata.serviceType, ignoreCase = true)) return
                 val name = QingTransferMetadata.fullServiceName(serviceInfo.serviceName)
-                if (isSelf(name) || !resolving.add(name)) return
-                resolve(manager, serviceInfo, name)
+                if (isSelf(name) || !resolutionRetry.remember(name, monotonicMs())) return
+                knownServices[name] = serviceInfo
+                resolveNext()
             }
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                if (!current()) return
                 val serviceName = QingTransferMetadata.fullServiceName(serviceInfo.serviceName)
-                resolvedPeers.remove(QingTransferMetadata.canonicalServiceName(serviceName))
+                val canonical = QingTransferMetadata.canonicalServiceName(serviceName)
+                val peer = resolvedPeers[canonical]
+                val paired = peer?.deviceId?.let { id -> DeviceDiscoverySessionStore.get(appContext).pairing.snapshot.value.paired.any { it.discoveryId == id } } == true
+                if (paired) {
+                    retainedUntil.putIfAbsent(serviceName, monotonicMs() + 120_000)
+                    resolutionRetry.retryNow(serviceName, monotonicMs())
+                } else {
+                    resolvedPeers.remove(canonical)
+                    knownServices.remove(serviceName)
+                    resolutionRetry.forget(serviceName)
+                }
                 removePeer(serviceName)
             }
-            override fun onDiscoveryStopped(serviceType: String) = Unit
+            override fun onDiscoveryStopped(serviceType: String) {
+                if (current() && discoveryRefreshPending) {
+                    discoveryRefreshPending = false
+                    discoveryListener = null
+                    startDiscovery()
+                }
+            }
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 runCatching { manager.stopServiceDiscovery(this) }
-                if (active) onStateChanged(QingTransferDiscoveryState.ERROR)
+                if (current()) {
+                    discoveryListener = null
+                    discoveryRefreshPending = false
+                    DeviceDiagnostics.record(DiagnosticEvent.DISCOVERY_REFRESH, DiagnosticReason.NSD_INTERNAL_ERROR,
+                        DiagnosticLevel.WARNING, sourceId = "transfer", throttle = true)
+                    onStateChanged(QingTransferDiscoveryState.ERROR)
+                }
             }
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                if (current()) discoveryRefreshPending = false
+            }
         }
         discoveryListener = listener
         runCatching {
@@ -294,13 +344,23 @@ class QingTransferDiscovery(
                 manager.discoverServices(QingTransferMetadata.androidServiceType, NsdManager.PROTOCOL_DNS_SD, listener)
             }
         }
-            .onFailure { if (active) onStateChanged(QingTransferDiscoveryState.ERROR) }
+            .onFailure {
+                if (active && generation == currentGeneration && discoveryListener === listener) {
+                    discoveryListener = null
+                    discoveryRefreshPending = false
+                    DeviceDiagnostics.record(DiagnosticEvent.DISCOVERY_REFRESH, DiagnosticReason.NSD_INTERNAL_ERROR,
+                        DiagnosticLevel.WARNING, sourceId = "transfer", throttle = true)
+                    onStateChanged(QingTransferDiscoveryState.ERROR)
+                }
+            }
     }
 
     @Suppress("DEPRECATION")
-    private fun resolve(manager: NsdManager, found: NsdServiceInfo, serviceName: String) {
+    private fun resolve(manager: NsdManager, found: NsdServiceInfo, serviceName: String, lease: DeviceResolutionRetry.Lease) {
+        val currentGeneration = generation
         val listener = object : NsdManager.ResolveListener {
                 override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                    if (!active || generation != currentGeneration || !resolutionRetry.finish(lease, monotonicMs(), true)) return
                     resolving.remove(serviceName)
                     resolveListeners.remove(serviceName)
                     if (!active || isSelf(serviceName)) return
@@ -314,24 +374,34 @@ class QingTransferDiscovery(
                         lastSeen = System.currentTimeMillis(),
                     )
                     if (peer is QingTransferMetadata.ParseResult.Valid) {
-                        resolvedPeers[QingTransferMetadata.canonicalServiceName(peer.peer.serviceName)] = peer.peer
+                        retainedUntil.remove(serviceName)
                         val hint = peer.peer.deviceId?.lowercase()?.let(trustedAddressHints::get)
                         val resolvedPeer = if (hint == null) peer.peer else peer.peer.copy(
                             addresses = (listOf(hint) + peer.peer.addresses).distinct(),
                         )
+                        resolvedPeers[QingTransferMetadata.canonicalServiceName(resolvedPeer.serviceName)] = resolvedPeer
+                        DeviceDiagnostics.record(DiagnosticEvent.ENDPOINT_RESOLVED, peerId = resolvedPeer.deviceId,
+                            sourceId = serviceName, throttle = true)
                         Log.d("QingTransferDiscovery", "resolved ${resolvedPeer.serviceName} ${resolvedPeer.addresses}:${resolvedPeer.port}")
                         upsertPeer(resolvedPeer)
                     } else {
+                        DeviceDiagnostics.record(DiagnosticEvent.RESOLVE_FAILED, DiagnosticReason.INVALID_ADVERTISEMENT,
+                            DiagnosticLevel.WARNING, sourceId = serviceName, throttle = true)
                         Log.d("QingTransferDiscovery", "invalid service $resolvedName")
                         resolvedPeers.remove(QingTransferMetadata.canonicalServiceName(resolvedName))
                         removePeer(serviceName)
                     }
                 }
                 override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    if (!active || generation != currentGeneration || !resolutionRetry.finish(lease, monotonicMs(), false)) return
                     Log.d("QingTransferDiscovery", "resolve failed ${serviceInfo.serviceName}:$errorCode")
+                    DeviceDiagnostics.record(DiagnosticEvent.RESOLVE_FAILED,
+                        if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE) DiagnosticReason.NSD_BUSY else DiagnosticReason.NSD_INTERNAL_ERROR,
+                        DiagnosticLevel.WARNING, sourceId = serviceName, throttle = true)
                     resolving.remove(serviceName)
                     resolveListeners.remove(serviceName)
-                    if (active) removePeer(serviceName)
+                    // An NSD failure is not proof that the last verified transfer endpoint died.
+                    // The bounded endpoint probe, not this callback, removes unreachable peers.
                 }
             }
         resolveListeners[serviceName] = listener
@@ -343,13 +413,16 @@ class QingTransferDiscovery(
                 manager.resolveService(found, listener)
             }
         }.onFailure {
+            resolutionRetry.finish(lease, monotonicMs(), false)
+            DeviceDiagnostics.record(DiagnosticEvent.RESOLVE_FAILED, DiagnosticReason.NSD_INTERNAL_ERROR,
+                DiagnosticLevel.WARNING, sourceId = serviceName, throttle = true)
             resolving.remove(serviceName)
             resolveListeners.remove(serviceName)
-            if (active) removePeer(serviceName)
         }
     }
 
     private fun upsertPeer(peer: QingTransferPeer) {
+        val currentGeneration = generation
         val canonical = QingTransferMetadata.canonicalServiceName(peer.serviceName)
         if (isSelf(canonical)) return
         val normalized = peer.copy(serviceName = canonical)
@@ -365,19 +438,72 @@ class QingTransferDiscovery(
                 try {
                     val reachable = QingTransferEndpointProbe.confirm(normalized)
                     Log.d("QingTransferDiscovery", "probe ${normalized.serviceName} reachable=$reachable")
-                    if (!active || isSelf(canonical) || connectedPeerServiceName == canonical) return@launch
+                    if (!active || generation != currentGeneration || isSelf(canonical) || connectedPeerServiceName == canonical) return@launch
                     if (reachable && isCurrentEndpoint(normalized)) {
                         peers.upsert(normalized)
                         onPeersChanged(snapshot())
                         onStateChanged(QingTransferDiscoveryState.READY)
                     } else if (!reachable) {
+                        DeviceDiagnostics.record(DiagnosticEvent.PROBE_FAILED, DiagnosticReason.NETWORK,
+                            DiagnosticLevel.WARNING, peerId = normalized.deviceId, sourceId = canonical, throttle = true)
                         removePeerIfCurrent(normalized)
                     }
                 } finally {
-                    probeJobs.remove(endpointKey)
+                    if (generation == currentGeneration) probeJobs.remove(endpointKey)
                 }
             }
             probeJobs[endpointKey] = job
+        }
+    }
+
+    private fun monotonicMs() = System.nanoTime() / 1_000_000
+
+    @Synchronized private fun resolveNext() {
+        if (!active) return
+        val manager = nsd ?: return
+        val lease = resolutionRetry.takeDue(monotonicMs()) ?: return
+        val info = knownServices[lease.key] ?: run { resolutionRetry.forget(lease.key); return }
+        resolving.add(lease.key)
+        DeviceDiagnostics.record(DiagnosticEvent.RESOLVE_STARTED, sourceId = lease.key, throttle = true)
+        resolve(manager, info, lease.key, lease)
+    }
+
+    private fun startRecovery() {
+        val currentGeneration = generation
+        recoveryJob = probeScope.launch {
+            var tick = 0
+            while (active && generation == currentGeneration) {
+                delay(1_000)
+                if (!active || generation != currentGeneration) break
+                val now = monotonicMs()
+                resolutionRetry.expire(now)?.let {
+                    DeviceDiagnostics.record(DiagnosticEvent.RESOLVE_TIMEOUT, DiagnosticReason.NETWORK,
+                        DiagnosticLevel.WARNING, sourceId = it.key, throttle = true)
+                }
+                retainedUntil.entries.filter { it.value <= now }.forEach { (key, expiry) ->
+                    if (retainedUntil.remove(key, expiry)) {
+                        knownServices.remove(key)
+                        resolutionRetry.forget(key)
+                        resolvedPeers.remove(QingTransferMetadata.canonicalServiceName(key))
+                        removePeer(key)
+                    }
+                }
+                resolveNext()
+                if (++tick % 10 == 0) resolvedPeers.values.forEach(::upsertPeer)
+                if (tick % 30 == 0 && !discoveryRefreshPending) {
+                    val devices = DeviceDiscoverySessionStore.get(appContext).pairing.snapshot.value
+                    val reachable = snapshot()
+                    if (devices.paired.any { peer -> reachable.none { it.deviceId == peer.discoveryId } }) {
+                        val listener = discoveryListener
+                        if (listener == null) startDiscovery()
+                        else {
+                            discoveryRefreshPending = true
+                            DeviceDiagnostics.record(DiagnosticEvent.DISCOVERY_REFRESH, DiagnosticReason.NO_ENDPOINT, throttle = true)
+                            runCatching { nsd?.stopServiceDiscovery(listener) }.onFailure { discoveryRefreshPending = false }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -387,10 +513,8 @@ class QingTransferDiscovery(
     }
 
     private fun isCurrentEndpoint(peer: QingTransferPeer): Boolean {
-        val existing = peers.snapshot().firstOrNull {
-            QingTransferMetadata.canonicalServiceName(it.serviceName) == QingTransferMetadata.canonicalServiceName(peer.serviceName)
-        }
-        return existing == null || QingTransferEndpointProbe.endpointKey(existing) == QingTransferEndpointProbe.endpointKey(peer)
+        val existing = resolvedPeers[QingTransferMetadata.canonicalServiceName(peer.serviceName)] ?: return false
+        return QingTransferEndpointProbe.endpointKey(existing) == QingTransferEndpointProbe.endpointKey(peer)
     }
 
     private fun removePeerIfCurrent(peer: QingTransferPeer) {

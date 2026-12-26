@@ -17,7 +17,7 @@
 [![Material 3](https://img.shields.io/badge/Material%203-M3-757575?style=flat-square&logo=materialdesign&logoColor=white)](https://m3.material.io/)
 [![AGP](https://img.shields.io/badge/AGP-8.6.1-3DDC84?style=flat-square&logo=gradle&logoColor=white)](https://developer.android.com/build)
 
-[![Unit tests](https://img.shields.io/badge/unit%20tests-72%20passing-brightgreen?style=flat-square)](#测试)
+[![Unit tests](https://img.shields.io/badge/unit%20tests-86%20passing-brightgreen?style=flat-square)](#测试)
 [![Modules](https://img.shields.io/badge/modules-4%20official-8957E5?style=flat-square)](../android_modules)
 
 [![Typing SVG](https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=500&size=16&pause=1400&color=3DDC84&center=true&vCenter=true&width=620&lines=Minimal+shell%2C+capability-gated+modules.;Offline+web+modules%2C+no+network+by+construction.;Kotlin+%2B+Compose+M3+%2B+Material+3.)](https://github.com/QingMo-A/QingToolbox)
@@ -230,9 +230,15 @@ QingToolbox.Android/
 │  ├─ MobileModuleQuery.kt            搜索与加载状态筛选
 │  └─ QingTransfer*.kt                发现、协议、连接、元数据、会话
 ├─ app/src/main/assets/shell/        注入到每个模块页的外壳资源
-├─ app/src/test/                     单元测试（19 个测试类）
+├─ app/src/test/                     单元测试（23 个测试类）
 └─ docs/                             移动端专项文档
 ```
+
+## 设备连接恢复与诊断
+
+已配对设备的发现恢复采用与 Windows 一致的逐设备退避（30/60/120/240/300 秒封顶），明确的通道故障首次可快速重查；重复失败不重置计时，新认证成功才重置对应设备。已知服务只重新解析，无服务信息时才刷新浏览，其他设备及已有配对、传输不被主动重启。新服务广告仍立即验证，不必等待退避结束。
+
+控制连接启用低延迟小包发送，协议与配对数据不变。设备诊断增加 TCP 建连、系统密钥读取、加密握手、回执和心跳总耗时；设置中的日志详情与导出均能看到 `durationMs`。日志仅保存匿名元数据，每份上限 512 KiB，保留当前与上一份，兼容旧日志。耗时包含应用处理，不等于网络 ping；需通过真实手机熄屏及弱网测试判断长尾是否改善。
 
 ## 测试
 
@@ -240,7 +246,7 @@ QingToolbox.Android/
 gradle :app:testDebugUnitTest
 ```
 
-当前 **72 个用例，19 个测试类**，全部通过。覆盖范围：
+当前 **86 个用例，23 个测试类**，全部通过。覆盖范围：
 
 | 领域 | 测试类 |
 | --- | --- |
@@ -283,7 +289,7 @@ gradle :app:testDebugUnitTest
 - QingTransfer 的 Windows 端点——因此跨平台传输当前不可用
 - 原生（进程外 DEX）模块通道
 - 模块更新、云端或账号同步、后台服务、远程控制
-- Root 或 hook 框架类能力
+- 具体的 Root 或 hook 框架类能力：版本判定与 `root.*` 命名空间已预留，但能力桥上还没有任何需要 Root 的方法
 
 ## 文档地图
 

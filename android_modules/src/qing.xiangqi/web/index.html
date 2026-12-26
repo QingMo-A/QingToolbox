@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+    <title>象棋</title>
+    <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div class="app">
+    <header class="status">
+        <span class="dot" id="dot"></span>
+        <span class="status-text" id="status" data-i18n="turnRed">轮到红方</span>
+        <span class="tag" id="tag"></span>
+        <span class="record" id="record"></span>
+    </header>
+
+    <div class="board-wrap">
+        <canvas id="board"></canvas>
+    </div>
+
+    <ol class="moves" id="moves"></ol>
+
+    <div class="strip" id="strip">
+        <span class="strip-text" id="strip-text"></span>
+        <div class="paces" id="paces">
+            <button type="button" data-pace="slow">慢</button>
+            <button type="button" data-pace="normal">中</button>
+            <button type="button" data-pace="fast">快</button>
+        </div>
+    </div>
+
+    <div class="pad">
+        <div class="row">
+            <button type="button" class="k" id="btn-new" data-i18n="btnNew">新局</button>
+            <button type="button" class="k" id="btn-undo" data-i18n="btnUndo">悔棋</button>
+            <button type="button" class="k" id="btn-hint" data-i18n="btnHint">提示</button>
+        </div>
+        <div class="row">
+            <button type="button" class="k" id="btn-assist" data-i18n="btnAssist">AI 代走</button>
+            <button type="button" class="k" id="btn-takeover" data-i18n="btnTakeover">AI 接手</button>
+            <button type="button" class="k" id="btn-level" data-i18n="btnLevel">难度</button>
+        </div>
+    </div>
+</div>
+
+<p class="toast" id="toast"></p>
+
+<!--
+  Inline, and ahead of the external files, on purpose: if one of them fails to load then nothing
+  else on this page ever runs, and the tab just sits there with an empty box and no explanation.
+  A module that goes blank on a phone is otherwise undiagnosable without a cable, so this writes
+  the reason into the page itself. It says nothing at all when the app boots normally.
+-->
+<script>
+    (function () {
+        var FILES = {
+            XiangqiRules: 'rules.js',
+            XiangqiNotation: 'notation.js',
+            XiangqiI18n: 'i18n.js',
+            XiangqiStore: 'store.js',
+            XiangqiBoard: 'board.js',
+            XiangqiEngine: 'engine.js'
+        };
+
+        var spoken = false;
+
+        function report(text) {
+            if (spoken) return;
+            spoken = true;
+            var status = document.getElementById('status');
+            var moves = document.getElementById('moves');
+            if (status) status.textContent = '加载失败';
+            if (moves) {
+                moves.style.listStyle = 'none';
+                moves.style.padding = '0';
+                moves.style.color = '#e0a05a';
+                moves.style.fontSize = '12px';
+                moves.style.whiteSpace = 'pre-wrap';
+                moves.textContent = text;
+            }
+        }
+
+        window.addEventListener('error', function (event) {
+            if (window.__xqBooted) return;
+            var target = event && event.target;
+            if (target && target.tagName === 'SCRIPT') {
+                report('脚本未能加载\n' + (target.getAttribute('src') || ''));
+            } else if (target && target.tagName === 'LINK') {
+                report('样式未能加载\n' + (target.getAttribute('href') || ''));
+            }
+            // Resource errors carry no message; script errors do not bubble, so both are ignored
+            // here and left to the timer below, which reports by absence instead.
+        }, true);
+
+        window.setTimeout(function () {
+            if (window.__xqBooted) return;
+
+            var missing = [];
+            for (var name in FILES) {
+                if (Object.prototype.hasOwnProperty.call(FILES, name)) {
+                    if (typeof window[name] === 'undefined') missing.push(FILES[name]);
+                }
+            }
+            if (missing.length) {
+                report('缺少脚本\n' + missing.join('、'));
+                return;
+            }
+
+            var app = document.querySelector('.app');
+            var position = app && window.getComputedStyle ? window.getComputedStyle(app).position : '';
+            if (position !== 'fixed') {
+                report('样式未生效 (position=' + (position || '?') + ')\ncss/app.css 未被加载');
+                return;
+            }
+
+            var canvas = document.getElementById('board');
+            report('启动未完成\ncanvas=' + (canvas ? canvas.width + 'x' + canvas.height : '缺失') +
+                ' 窗口=' + window.innerWidth + 'x' + window.innerHeight);
+        }, 1500);
+    })();
+</script>
+
+<script src="js/rules.js"></script>
+<script src="js/notation.js"></script>
+<script src="js/i18n.js"></script>
+<script src="js/store.js"></script>
+<script src="js/board.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

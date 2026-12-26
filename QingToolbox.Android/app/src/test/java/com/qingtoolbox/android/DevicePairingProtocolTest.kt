@@ -13,6 +13,61 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DevicePairingProtocolTest {
+    @Test fun clipboardWaitsForConsentAndReassemblesAcrossUnicodeBoundaries() {
+        val prologue = "QingToolbox device commands v1".toByteArray()
+        val first = DevicePairingProtocol.Hello("a".repeat(32), "Phone", "android")
+        val second = DevicePairingProtocol.Hello("b".repeat(32), "Desktop", "windows")
+        val bytes = ("x".repeat(1007) + "🌈你好\nhttps://example.org/".repeat(900)).toByteArray()
+        for (enabled in listOf(true,false)) {
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+                val receiver = java.util.concurrent.FutureTask {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5000
+                        DevicePairingProtocol.handshake(socket,key(),second,false,prologue).use { channel ->
+                            val length = ClipboardRelay.size(channel.receiveMessage(socket))
+                            assertEquals(bytes.size, length)
+                            channel.sendMessage(socket, (if (enabled) "ready" else "disabled").toByteArray())
+                            if (!enabled) {
+                                assertEquals(-1,socket.getInputStream().read())
+                            } else {
+                                val body = java.io.ByteArrayOutputStream()
+                                while (body.size() < length) body.write(channel.receiveMessage(socket))
+                                assertTrue(bytes.contentEquals(body.toByteArray()))
+                            }
+                        }
+                    }
+                }
+                thread { receiver.run() }
+                Socket("127.0.0.1",server.localPort).use { socket ->
+                    socket.soTimeout = 5000
+                    DevicePairingProtocol.handshake(socket,key(),first,true,prologue).use { channel ->
+                        ClipboardRelay.send(socket,channel,ClipboardRelay.Outgoing(bytes) { true }) { true }
+                    }
+                }
+                receiver.get(6,java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+    }
+    @Test fun desktopChunksDecodeDirectlyIntoReusableFrame() {
+        fun cipher() = Noise.createCipher("ChaChaPoly").apply { initializeKey(ByteArray(32) { 42 }, 0) }
+        val writer = cipher()
+        val bytes = java.io.ByteArrayOutputStream()
+        val expected = ByteArray(65543) { it.toByte() }
+        java.io.DataOutputStream(bytes).use { out ->
+            for (i in expected.indices step 32768) {
+                val n = minOf(32768,expected.size-i)
+                val encrypted = ByteArray(n+16)
+                out.writeShort(writer.encryptWithAd(null, expected,i,encrypted,0,n))
+                out.write(encrypted)
+            }
+        }
+        val frame = ByteArray(expected.size)
+        DevicePairingProtocol.Result(DevicePairingProtocol.Hello("a".repeat(32),"PC","windows"),
+            ByteArray(32),"",com.southernstorm.noise.protocol.CipherStatePair(writer,cipher())).use {
+            it.receiveScreenFrame(java.io.DataInputStream(bytes.toByteArray().inputStream()),ByteArray(32784),frame,expected.size)
+        }
+        assertTrue(expected.contentEquals(frame))
+    }
     @Test fun noiseHandshakeAgreesOnCodeAndEncryptedDecisions() {
         val initiatorKey = key()
         val responderKey = key()
@@ -103,6 +158,7 @@ class DevicePairingProtocolTest {
             Socket("127.0.0.1", server.localPort).use { socket ->
                 socket.soTimeout = 5_000
                 DevicePairingProtocol.handshake(socket, firstKey, first, true, prologue).use { channel ->
+                    assertTrue(socket.tcpNoDelay)
                     assertEquals(second, channel.remote)
                     channel.sendMessage(socket, "{\"version\":1,\"action\":\"ping\"}".toByteArray(Charsets.UTF_8))
                     assertTrue(channel.receiveMessage(socket).contentEquals(byteArrayOf('D'.code.toByte())))

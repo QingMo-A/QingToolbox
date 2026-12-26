@@ -20,6 +20,11 @@ data class PairedDevice(
     val platform: String,
     val intimate: Boolean = false,
     val forwardNotifications: Boolean = true,
+    val allowAdbSetupRequest: Boolean = false,
+    val autoRemote: Boolean = false,
+    val diagnostics: Boolean = false,
+    val refreshAllowed: Boolean = false,
+    val clipboardRelay: Boolean = true,
 )
 
 /** The Noise private key is wrapped by Android Keystore, not stored as plaintext. */
@@ -86,7 +91,14 @@ internal class DevicePairingStore(context: Context) {
             require(platform == "android" || platform == "windows")
             require(relationship == "Connected" || relationship == "Intimate")
             val forwarding = item.field("forwardNotifications")?.asBoolOrNull() ?: true
-            PairedDevice(id, discoveryId, name, platform, relationship == "Intimate", forwarding)
+            val adbSetup = platform == "windows" && item.field("allowAdbSetupRequest")?.asBoolOrNull() == true
+            val auto = platform == "windows" && relationship == "Intimate" &&
+                item.field("autoRemote")?.asBoolOrNull() == true
+            val trusted = platform == "windows" && relationship == "Intimate"
+            PairedDevice(id, discoveryId, name, platform, relationship == "Intimate", forwarding, adbSetup, auto,
+                trusted && item.field("diagnostics")?.asBoolOrNull() == true,
+                trusted && item.field("refreshAllowed")?.asBoolOrNull() == true,
+                item.field("clipboardRelay")?.asBoolOrNull() ?: true)
         }
     }
 
@@ -104,6 +116,11 @@ internal class DevicePairingStore(context: Context) {
                 .string("platform", peer.platform)
                 .string("relationship", if (peer.intimate) "Intimate" else "Connected")
                 .bool("forwardNotifications", peer.forwardNotifications)
+                .bool("allowAdbSetupRequest", peer.allowAdbSetupRequest)
+                .bool("autoRemote", peer.autoRemote)
+                .bool("diagnostics", peer.diagnostics)
+                .bool("refreshAllowed", peer.refreshAllowed)
+                .bool("clipboardRelay", peer.clipboardRelay)
                 .build()
         }
         val data = "{\"version\":1,\"peers\":$peers}".toByteArray(Charsets.UTF_8)

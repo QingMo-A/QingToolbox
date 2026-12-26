@@ -2,7 +2,40 @@
 
 ## Unreleased
 
-Nothing is pending; the Android shell work below shipped in `0.1.1-alpha`.
+### Device connection recovery
+
+- Merge all discovery aliases for a paired device and share authenticated address/port preferences between heartbeats, battery and notification delivery. Prioritize targeted address refresh after transport failures without restarting the process-owned discovery session.
+- Keep opted-in intimate-device notifications in a bounded, memory-only 60-second queue during brief loss of authenticated presence; resume only after identity verification, and discard on expiry or consent revocation.
+- Add privacy-preserving authenticated-endpoint, refresh and waiting diagnostics, with typed connection timeout/refusal/unreachable/reset reasons and regression coverage for port changes and temporary offline recovery.
+
+### Editions
+
+- Added the **Standard** and **Enhanced** editions. The edition is derived from root access rather than chosen: the app is Enhanced only while it holds a root shell, and Standard otherwise. Enhanced is a superset — nothing in Standard needs root.
+- Made the edition rise and fall on its own. The shell asks for root at launch and again whenever it returns to the foreground: a grant moves it to Enhanced, and a probe that comes back without uid 0 moves it back to Standard. No manual switch exists in either direction, and detection runs `su` directly instead of looking for the file, because KernelSU and APatch hide `su` from apps they have not granted.
+- A root shell counts only when `su -c id` exits cleanly *and* reports uid 0; an exit code alone is not taken as a grant.
+- Reserved the `root.*` capability namespace. A module declaring any `root.*` capability needs the Enhanced edition: it is marked as such, cannot be loaded on Standard (checked in the view model as well as on the page), and is unloaded when root goes away. No `root.*` bridge method exists yet.
+
+### Shell layout
+
+- Showed the edition beside the page title on every destination except Settings, where the hero already carries it.
+- Dropped the Edition section from Settings: with root handled automatically there is nothing left to press, and the badge already says which edition is running.
+- Opened the About card on the product name instead of a tagline, and dropped the "the shell is only a frame" line, leaving the app icon with the author and a tappable repository link.
+- Removed the list of every theme name under the appearance row; the row already names the current theme.
+- Dropped the one-line explanation under each Settings heading. The label and the rows beneath it already say what the group changes, and the sentence only said it a second time.
+- Cut the Home empty state down to the fact itself: the *tap + in the top bar* line and its import button are gone, staying on the Modules page, where the + they describe actually is.
+- Centred the empty module state properly. Its content block sat against the card's left edge all along — a `Column` measures to its widest child, so the alignment only ever applied inside a box as narrow as the text. A long body line used to hide it, and trimming that line is what brought it out.
+- Made home tiles equal height per row and let the grid widen to three or four columns on landscape, foldable and tablet widths.
+- Gave every page one section-heading style and one outer padding, so the content edge no longer shifts when switching tabs.
+- Reworked the Devices page: one empty state instead of a "None yet" line under each relationship, the search indicator in the Nearby heading, errors and hints as notice cards, and per-device actions as a labelled **Send file** button with the relationship and removal actions in an overflow menu.
+- Removed the duplicate version chip from the About section; the settings hero shows the version beside the edition.
+- Made the filled button space an icon from its label the same way in every appearance.
+
+### Debug
+
+- Added a hidden **Debug** section to Settings, unlocked by tapping the app icon in About five times and locked the same way. A hidden gesture toggles rather than only opening, and it announces itself, because an invisible switch that changes nothing visible is indistinguishable from taps that did not land.
+- Its state is kept across restarts on purpose: a debug switch that has to be re-earned on every launch is not a switch.
+- Gave it one entry, **Send a test notification**, which posts a notification from the shell itself. It is the only way to exercise the shell's own notification path with no second device in the room. The notification uses the monochrome mark, because a small icon is read as an alpha mask and tinted by the status bar — the full-colour adaptive icon arrives as a solid block.
+- Declared `POST_NOTIFICATIONS` and ask for it when the row is tapped rather than at launch, so a phone that never opens the Debug section is never asked for it.
 
 ## 0.1.1-alpha - 2026-09-29
 

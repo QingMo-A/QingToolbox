@@ -5,7 +5,6 @@
     <string name="nav_modules">Modules</string>
     <string name="nav_devices">Devices</string>
     <string name="device_hub_devices">Devices</string>
-    <string name="device_hub_transfer">File transfer</string>
     <string name="device_hub_open">Open</string>
     <string name="device_hub_discoverable">Visible on this network</string>
     <string name="device_hub_offline">Discovery is off</string>
@@ -14,7 +13,6 @@
     <string name="device_hub_unpaired">Not paired</string>
     <string name="device_hub_intimate">Intimate devices</string>
     <string name="device_hub_connected">Connected devices</string>
-    <string name="device_hub_none_paired">None yet</string>
     <string name="device_hub_nearby_unverified">Nearby · unverified</string>
     <string name="device_hub_not_seen">Not detected nearby</string>
     <string name="device_hub_peer_online">Online</string>
@@ -65,6 +63,9 @@
     <string name="device_hub_error_start">Could not start device discovery. Check the local network connection.</string>
     <string name="device_hub_error_advertise">This phone could not announce itself to nearby devices.</string>
     <string name="device_hub_error_search">Could not search for devices. Check Wi-Fi and local network access.</string>
+    <string name="device_hub_no_paired_title">No paired devices yet</string>
+    <string name="device_hub_no_paired_body">Pair a device from Nearby devices below to send files and share notifications.</string>
+    <string name="device_hub_more_actions">More actions</string>
     <string name="nav_settings">Settings</string>
     <string name="back">Back</string>
     <string name="clear">Clear</string>
@@ -76,6 +77,10 @@
 
     <string name="home_welcome_title">Welcome to QingToolbox</string>
     <string name="home_status_line">%1$s · %2$d modules installed</string>
+    <string name="home_modules_manage">Manage</string>
+
+    <string name="edition_standard">Standard</string>
+    <string name="edition_enhanced">Enhanced</string>
 
     <string name="modules_search_placeholder">Search modules</string>
     <string name="modules_filter_all">All</string>
@@ -105,6 +110,9 @@
     <string name="modules_detail_capabilities">Requested access</string>
     <string name="modules_detail_no_capabilities">This module asks for no access to your device.</string>
     <string name="modules_runtime_web">Web module</string>
+    <string name="modules_enhanced_required_title">Needs the Enhanced edition</string>
+    <string name="modules_enhanced_required_body">This module asks for root access. Grant QingToolbox superuser access in Settings to load it.</string>
+    <string name="modules_open_settings">Open settings</string>
 
     <string name="module_error_archive_too_large">The module package is too large.</string>
     <string name="module_error_archive_unreadable">The module package could not be read.</string>
@@ -124,6 +132,7 @@
     <string name="capability_graphics_qr">Create QR code images</string>
     <string name="capability_graphics_share">Share an image through the system sheet</string>
     <string name="capability_clipboard_write">Write to the clipboard</string>
+    <string name="capability_root">Run privileged operations as root (%1$s)</string>
 
     <string name="devices_no_connected">No devices connected</string>
     <string name="devices_cross_future">Cross-device connections are planned for a future milestone.</string>
@@ -149,12 +158,20 @@
     <string name="qing_transfer_android">Android</string>
     <string name="qing_transfer_send_file">Send file</string>
     <string name="qing_transfer_send_confirm_title">Confirm file transfer</string>
-    <string name="qing_transfer_send_confirm_body">Send %2$s (%3$d bytes) to %1$s?</string>
+    <string name="qing_transfer_send_confirm_body">Send %2$s (%3$s) to %1$s?</string>
     <string name="qing_transfer_choose_file">Choose a file to send</string>
     <string name="qing_transfer_incoming_file_title">Incoming file</string>
-    <string name="qing_transfer_incoming_file_body">%1$s wants to send %2$s (%3$d bytes).</string>
+    <string name="qing_transfer_incoming_file_body">%1$s wants to send %2$s (%3$s).</string>
     <string name="qing_transfer_save_file">Choose where to save</string>
-    <string name="qing_transfer_transfer_progress">%1$s: %2$d / %3$d bytes</string>
+    <string name="qing_transfer_transfer_progress">%1$s: %2$s / %3$s</string>
+    <string name="qing_transfer_receiving">Receiving file</string>
+    <string name="qing_transfer_sending">Sending file</string>
+    <string name="qing_transfer_receive_notification_channel">File receive results</string>
+    <string name="qing_transfer_auto_receive_success">File received</string>
+    <string name="qing_transfer_auto_receive_failed">Auto-receive failed</string>
+    <string name="qing_transfer_receive_result_body">From %1$s: %2$s (%3$s)</string>
+    <string name="qing_transfer_receive_failure_hint">Check the receive folder permissions and the device connection.</string>
+    <string name="qing_transfer_receive_notification_permission">Allow QingToolbox notifications to see auto-receive results.</string>
     <string name="qing_transfer_completed">Transfer complete: %1$s</string>
     <string name="qing_transfer_success">Transfer successful</string>
     <string name="qing_transfer_close">Close</string>
@@ -174,18 +191,27 @@
     <string name="qing_transfer_auto_accept_hint">Automatic acceptance works only when the default folder is enabled, configured, and writable. Otherwise you will be asked each time.</string>
 
     <string name="settings_appearance">Appearance</string>
-    <string name="settings_appearance_body">Look of themes and controls</string>
     <string name="settings_theme">Theme</string>
     <string name="settings_theme_current">Current: %1$s</string>
     <string name="settings_theme_choose_title">Choose theme</string>
     <string name="settings_theme_preview">Live preview</string>
-    <string name="settings_theme_count">%1$d available</string>
     <string name="settings_language">Language</string>
-    <string name="settings_language_body">Language used for the interface</string>
     <string name="settings_language_current">%1$s</string>
     <string name="settings_about">About</string>
-    <string name="settings_about_body">A local-first toolbox for two devices</string>
-    <string name="settings_shell_contract">The shell is only a frame; features arrive as modules.</string>
+    <string name="settings_about_product">QingToolbox</string>
+    <string name="settings_about_author">Author: QingMo-A</string>
+    <string name="settings_about_repository">Repository: %1$s</string>
+
+    <string name="settings_debug">Debug</string>
+    <string name="settings_debug_send_notification">Send a test notification</string>
+    <string name="settings_debug_send_notification_body">Posts a notification from QingToolbox itself</string>
+    <string name="debug_notification_channel">Debug</string>
+    <string name="debug_notification_title">QingToolbox debug</string>
+    <string name="debug_notification_body">This notification was posted by QingToolbox itself.</string>
+    <string name="debug_notification_sent">Test notification sent</string>
+    <string name="debug_notification_blocked">Notifications are off for QingToolbox. Allow them in system settings.</string>
+    <string name="debug_mode_enabled">Debug mode enabled</string>
+    <string name="debug_mode_disabled">Debug mode disabled</string>
 
     <string name="language_choose_title">App language</string>
     <string name="language_follow_system">Follow system</string>
@@ -203,4 +229,59 @@
     <string name="open_item_content_description">Open %1$s</string>
     <string name="preview_primary">Primary</string>
     <string name="preview_secondary">Secondary</string>
+    <string name="device_logs_title">Device diagnostics</string>
+    <string name="device_logs_open">View logs</string>
+    <string name="device_logs_summary">Discovery, handshake, notifications and transfers</string>
+    <string name="device_logs_all">All</string>
+    <string name="device_logs_errors">Warnings / errors</string>
+    <string name="device_logs_empty">No matching logs</string>
+    <string name="device_logs_clear">Clear</string>
+    <string name="device_logs_export">Export</string>
+    <string name="device_logs_close">Close</string>
+    <string name="device_logs_export_failed">Could not save the log file.</string>
+    <string name="device_logs_storage_failed">Could not save or clear logs. You can still export the entries shown here.</string>
+    <string name="qing_transfer_device_title">%1$s · File transfer</string>
+    <string name="qing_transfer_choose_files">Choose files</string>
+    <string name="qing_transfer_drop_hint">Drop one or more files anywhere in this window</string>
+    <string name="qing_transfer_drop_release">Release to add to queue</string>
+    <string name="qing_transfer_queue_limit">Up to 100 files can be pending. Extra files were skipped.</string>
+    <string name="qing_transfer_queued">Queued</string>
+    <string name="qing_transfer_remove_queued">Remove</string>
+    <string name="qing_transfer_waiting_file">Waiting for the recipient…</string>
+    <string name="device_command_enable">Enable LAN device commands</string>
+    <string name="device_command_disable">Disable LAN device commands</string>
+    <string name="device_command_action">Device commands</string>
+    <string name="device_command_title">%1$s · Device commands</string>
+    <string name="device_command_capabilities">Available commands</string>
+    <string name="device_command_info">Device info</string>
+    <string name="device_command_battery">Battery</string>
+    <string name="device_command_failed">Query failed. Check pairing, LAN connectivity and both app versions.</string>
+    <string name="device_command_open_title">Open an app?</string>
+    <string name="device_adb_setup_title">Wireless debugging setup request</string>
+    <string name="device_adb_setup_notice">%1$s requested wireless debugging setup. Tap to open Developer options and decide whether to continue in Android Settings.</string>
+    <string name="device_adb_setup_allow">Allow wireless debugging setup requests</string>
+    <string name="device_adb_setup_revoke">Revoke debugging setup requests</string>
+    <string name="device_adb_setup_allow_body">Allow %1$s to send a notification for wireless debugging setup? LAN commands must also be enabled. You still enable debugging and confirm pairing in Android Settings.</string>
+    <string name="device_adb_setup_revoke_body">Stop setup requests from %1$s? To remove any existing ADB authorization, forget the computer in Android Wireless debugging settings.</string>
+    <string name="device_command_apk_title">Receive APK for installation?</string>
+    <string name="device_command_apk_body">%1$s wants to send %2$s (%3$s). Android will ask you before installing it.</string>
+    <string name="device_command_apk_permission_help">Allow QingToolbox to request app installs in Android Settings, then return to this prompt.</string>
+    <string name="device_command_apk_permission">Open permission settings</string>
+    <string name="device_command_apk_receive">Receive APK</string>
+    <string name="device_command_apk_ready_title">APK ready to install</string>
+    <string name="device_command_apk_ready_body">%1$s has arrived. Review the app in the Android installer.</string>
+    <string name="device_command_apk_system_confirm">Open Android installer</string>
+    <string name="device_command_open_body">%1$s requests to open %2$s.</string>
+    <string name="device_command_open_confirm">Open app</string>
+    <string name="home_summary">%1$s   ·   %2$d installed   ·   %3$d loaded</string>
+    <string name="lan_commands">LAN commands</string>
+    <string name="lan_commands_hint">Required for incoming control requests</string>
+    <string name="control_pc">Control PC</string>
+    <string name="remote_accept">Auto-accept control from this PC</string>
+    <string name="remote_manual">Ask each time before sharing this phone</string>
+    <string name="remote_commands_off">Paused · Enable LAN commands above</string>
+    <string name="remote_wifi">Manual approval · Check wireless debugging</string>
+    <string name="remote_notice">Manual approval · Enable control notifications</string>
+    <string name="remote_locked">Manual approval while locked</string>
+    <string name="remote_ready">Ready while unlocked · Stop from notifications</string>
 </resources>

@@ -1,0 +1,22 @@
+{
+  "_note": "Source manifest. Keys starting with an underscore are authoring notes; the packer strips them and adds the computed payloadHash.",
+  "schemaVersion": 1,
+  "id": "qing.xiangqi",
+  "version": "0.1.2",
+  "apiVersion": 1,
+  "displayName": {
+    "en-US": "Chinese Chess",
+    "zh-CN": "象棋"
+  },
+  "description": {
+    "en-US": "Xiangqi against a built-in engine: three levels, hints, one move played for you, or let the AI take over your side and watch it play itself.",
+    "zh-CN": "内置引擎的中国象棋：三档难度、提示、让 AI 代走一步，也可以让 AI 接手你这方，两家 AI 自己下给你看。"
+  },
+  "runtimeType": "web",
+  "entry": "web/index.html",
+  "glyph": "象",
+  "accent": "#B3543A",
+  "capabilities": [
+    "clipboard.write"
+  ]
+}

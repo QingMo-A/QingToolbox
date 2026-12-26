@@ -13,10 +13,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -30,8 +32,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -110,11 +114,19 @@ fun ModuleListRow(
                     ModuleLoadChip(loaded = loaded)
                 }
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    text = stringResource(R.string.modules_version_line, module.version),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.modules_version_line, module.version),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (module.requiredEdition == ToolboxEdition.ENHANCED) {
+                        QingEditionBadge(edition = ToolboxEdition.ENHANCED, compact = true)
+                    }
+                }
                 val description = module.description(languageTag)
                 if (description.isNotBlank()) {
                     Spacer(Modifier.height(4.dp))
@@ -136,11 +148,18 @@ fun ModuleListRow(
     }
 }
 
-/** Compact home-grid tile. The name wraps to two lines so tiles stay the same height. */
+/**
+ * Compact home-grid tile.
+ *
+ * The name always takes two lines — `minLines` as well as `maxLines` — so a short name and a
+ * wrapped one sit in tiles of the same height instead of a ragged row. A module the current
+ * edition cannot run stays visible and openable, with a lock, so its page can say why.
+ */
 @Composable
 fun ModuleTile(
     module: InstalledMobileModule,
     loaded: Boolean,
+    locked: Boolean,
     languageTag: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -155,8 +174,14 @@ fun ModuleTile(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ModuleGlyph(module = module, size = 38.dp)
                 Spacer(Modifier.weight(1f))
-                if (loaded) {
-                    Icon(
+                when {
+                    locked -> Icon(
+                        imageVector = Icons.Outlined.Lock,
+                        contentDescription = stringResource(R.string.modules_enhanced_required_title),
+                        tint = QingRootAccent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    loaded -> Icon(
                         imageVector = Icons.Outlined.Check,
                         contentDescription = stringResource(R.string.modules_state_loaded),
                         tint = MaterialTheme.colorScheme.primary,
@@ -168,9 +193,13 @@ fun ModuleTile(
                 text = module.displayName(languageTag),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
+                minLines = 2,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (module.requiredEdition == ToolboxEdition.ENHANCED) {
+                QingEditionBadge(edition = ToolboxEdition.ENHANCED, compact = true)
+            }
         }
     }
 }
@@ -253,17 +282,23 @@ fun ModuleCapabilityRow(capabilities: List<String>) {
             return@Column
         }
         capabilities.forEach { capability ->
-            val label = MobileModuleCapabilities.labelRes(capability)
-                ?.let { stringResource(it) }
-                ?: capability
+            // Root capabilities get their own mark: they are the ones the edition gates, and
+            // the reader should see which line is the reason before deciding to grant root.
+            val root = MobileModuleCapabilities.requiresRoot(capability)
+            val label = when {
+                root -> stringResource(R.string.capability_root, capability)
+                else -> MobileModuleCapabilities.labelRes(capability)
+                    ?.let { stringResource(it) }
+                    ?: capability
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Check,
+                    imageVector = if (root) Icons.Outlined.Bolt else Icons.Outlined.Check,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = if (root) QingRootAccent else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(16.dp),
                 )
                 Text(text = label, style = MaterialTheme.typography.bodyMedium)
@@ -275,21 +310,27 @@ fun ModuleCapabilityRow(capabilities: List<String>) {
 /**
  * Empty state for the module list.
  *
- * It only ever states the current situation and, when the shell can act on it, offers the
- * action that changes it — [ModulesScreen] passes the import action so the hint is
- * something the reader can use rather than a description of the shell's design.
+ * Every part below the title is optional. Home shows the title alone — it has nothing to
+ * say beyond "no modules yet" — while [ModulesScreen] adds the sentence and the button that
+ * gets the reader out of the empty state, which is where the + that imports actually lives.
  */
 @Composable
 fun ModuleEmptyCard(
     title: String,
-    body: String,
+    body: String? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    icon: ImageVector = Icons.Outlined.Extension,
 ) {
     QingCard(modifier = modifier.fillMaxWidth()) {
         Column(
-            modifier = Modifier.padding(20.dp),
+            // `fillMaxWidth` is what makes the centring below mean anything: a Column
+            // measures to its widest child, so without it the whole block shrinks to the
+            // text and lines up against the card's left edge instead of the card's middle.
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -298,7 +339,7 @@ fun ModuleEmptyCard(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Extension,
+                    imageVector = icon,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -307,29 +348,21 @@ fun ModuleEmptyCard(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
             )
-            Text(
-                text = body,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (body != null) {
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
             if (actionLabel != null && onAction != null) {
                 QingPrimaryButton(onClick = onAction) { Text(actionLabel) }
             }
         }
     }
-}
-
-/** Section label used on the home page and the module detail page. */
-@Composable
-fun ModuleSectionTitle(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.padding(top = 4.dp),
-    )
 }
 
 private val DEFAULT_ACCENT_VALUE = MobileModuleManifest.DEFAULT_ACCENT

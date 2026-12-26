@@ -1,0 +1,344 @@
+/*
+ * Module stylesheet. Loaded after the shell's base sheet, so it may override it; the palette
+ * still comes from the --qing-* properties the shell injects, which is what keeps this page
+ * in step with the app's theme.
+ *
+ * Every colour carries its own fallback. The shell always supplies these properties, but a
+ * fallback costs nothing and means the page also renders correctly when opened directly
+ * during development — without one, a missing variable silently removes a border.
+ *
+ * Layout: a single non-scrolling column. The board is sized from its width (a board is always
+ * wider than it is tall, so width is the binding constraint on a phone), and the column
+ * underneath absorbs whatever height is left as the move list. Nothing scrolls except that.
+ */
+
+/*
+ * The shell's base sheet already sets border-box on everything, but this column depends on it,
+ * so it is stated here as well rather than inherited by luck.
+ */
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+}
+
+html,
+body {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+}
+
+body {
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: var(--qing-bg, #14161c);
+    color: var(--qing-text, #e8eaf0);
+}
+
+/*
+ * Pinned to the viewport instead of being height:100%. A percentage height has to resolve
+ * against a parent that also resolved one, and the shell injects its own `html, body` rules
+ * ahead of this sheet; a fixed box has a definite size no matter what the chain looks like.
+ */
+.app {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 9px 12px calc(9px + env(safe-area-inset-bottom, 0px));
+}
+
+/* ------------------------------------------------------------------- status */
+
+.status {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 18px;
+    font-size: 12px;
+    color: var(--qing-text-dim, #9aa2b4);
+}
+
+.status-text {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--qing-text, #e8eaf0);
+}
+
+.dot {
+    flex: 0 0 auto;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #b3543a;
+    box-shadow: 0 0 0 3px rgba(179, 84, 58, 0.16);
+}
+
+.dot.black {
+    background: #8a93a6;
+    box-shadow: 0 0 0 3px rgba(138, 147, 166, 0.16);
+}
+
+.dot.busy {
+    animation: qx-pulse 1.05s ease-in-out infinite;
+}
+
+@keyframes qx-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.3; }
+}
+
+.tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 15px;
+    padding: 0 4px;
+    border-radius: 5px;
+    border: 1px solid rgba(200, 50, 47, 0.5);
+    color: #c8322f;
+}
+
+.tag:empty {
+    display: none;
+}
+
+.record {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--qing-text-dim, #9aa2b4);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+/* -------------------------------------------------------------------- board */
+
+/*
+ * The board is sized in JavaScript, from this wrapper's measured box, and the canvas gets an
+ * explicit pixel width and height. Nothing here relies on aspect-ratio, viewport units or a
+ * percentage flex-basis: those are exactly the properties that silently collapse to a
+ * zero-height canvas on an older WebView, and a zero-height canvas draws nothing at all.
+ *
+ * The wrapper takes whatever height is left in the column, which is definite, so measuring it
+ * is enough to place the board.
+ */
+.board-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.board-wrap canvas {
+    display: block;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+/* -------------------------------------------------------------------- moves */
+
+/*
+ * A share of the column rather than flex-grow, so the board's share of the height is known
+ * before the first measurement. A percentage flex-basis resolves against the column's height,
+ * which the fixed .app above makes definite.
+ */
+.moves {
+    flex: 0 0 22%;
+    min-height: 44px;
+    margin: 0;
+    padding: 5px 10px;
+    list-style: none;
+    /* A column of flex rows so the placeholder can centre itself in whatever height is left. */
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--qing-border, #333a4a);
+    border-radius: 12px;
+    background: var(--qing-surface, #1c1f27);
+    font-size: 12.5px;
+    line-height: 1.72;
+    color: var(--qing-text-dim, #9aa2b4);
+    font-variant-numeric: tabular-nums;
+}
+
+.moves li {
+    display: grid;
+    grid-template-columns: 2.3em 1fr 1fr;
+    gap: 4px;
+    align-items: baseline;
+}
+
+.moves .n {
+    opacity: 0.65;
+}
+
+.moves .r,
+.moves .b {
+    color: var(--qing-text, #e8eaf0);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.moves .cur {
+    color: var(--qing-primary, #7c5cff);
+    font-weight: 600;
+}
+
+.moves .empty {
+    display: block;
+    margin: auto;
+    text-align: center;
+    opacity: 0.7;
+}
+
+/* ------------------------------------------------------- takeover indicator */
+
+.strip {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    height: 20px;
+    font-size: 12px;
+    color: var(--qing-text-dim, #9aa2b4);
+}
+
+.strip.show {
+    display: flex;
+}
+
+.strip-text {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.paces {
+    display: flex;
+    gap: 5px;
+    flex: 0 0 auto;
+}
+
+.paces button {
+    min-height: 20px;
+    padding: 0 9px;
+    border-radius: 10px;
+    border: 1px solid var(--qing-border, #333a4a);
+    background: transparent;
+    color: var(--qing-text-dim, #9aa2b4);
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.paces button[aria-pressed="true"] {
+    border-color: var(--qing-primary, #7c5cff);
+    color: var(--qing-primary, #7c5cff);
+    background: var(--qing-primary-soft, rgba(124, 92, 255, 0.16));
+}
+
+/* --------------------------------------------------------------------- pad */
+
+.pad {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+
+.row {
+    display: flex;
+    gap: 7px;
+}
+
+.k {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 42px;
+    padding: 0 6px;
+    border-radius: 11px;
+    border: 1px solid var(--qing-border, #333a4a);
+    background: var(--qing-surface-2, #232733);
+    color: var(--qing-text, #e8eaf0);
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+
+.k:active {
+    opacity: 0.78;
+}
+
+.k[disabled] {
+    opacity: 0.38;
+}
+
+/*
+ * The takeover toggle is the only control that changes meaning, so it is the only one that
+ * changes its surface. Its ink follows the fill it sits on: --qing-on-primary would be wrong
+ * here, because the enabled state is a soft tint, not the primary colour itself.
+ */
+.k.on {
+    background: var(--qing-primary-soft, rgba(124, 92, 255, 0.16));
+    border-color: var(--qing-primary, #7c5cff);
+    color: var(--qing-primary, #7c5cff);
+}
+
+/* -------------------------------------------------------------------- toast */
+
+.toast {
+    position: fixed;
+    left: 50%;
+    bottom: 108px;
+    transform: translateX(-50%);
+    margin: 0;
+    max-width: 82vw;
+    padding: 7px 14px;
+    border-radius: 16px;
+    background: rgba(20, 22, 28, 0.92);
+    color: #f4f6fa;
+    font-size: 12.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    opacity: 0;
+    transition: opacity 0.18s ease;
+    pointer-events: none;
+    z-index: 9;
+}
+
+.toast.show {
+    opacity: 1;
+}
+
+@media (max-height: 560px) {
+    .app {
+        padding: 6px 10px calc(6px + env(safe-area-inset-bottom, 0px));
+        gap: 5px;
+    }
+
+    .k {
+        min-height: 38px;
+        font-size: 13px;
+    }
+
+    .moves {
+        flex-basis: 18%;
+        min-height: 30px;
+        font-size: 11.5px;
+        line-height: 1.6;
+    }
+}

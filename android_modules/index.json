@@ -95,6 +95,28 @@
       "payloadBytes": 7275,
       "sha256": "d148c72a9dbce7aa49ef1650fbad70bcce4165d8d2f5ffd18f47dceafc562b36",
       "payloadHash": "4498f5a4cc139b6d6f87fbd6f03ae5f2de69e3c94035aca5a14f163c03a6e74f"
+    },
+    {
+      "id": "qing.xiangqi",
+      "version": "0.1.2",
+      "apiVersion": 1,
+      "runtimeType": "web",
+      "displayName": {
+        "en-US": "Chinese Chess",
+        "zh-CN": "象棋"
+      },
+      "description": {
+        "en-US": "Xiangqi against a built-in engine: three levels, hints, one move played for you, or let the AI take over your side and watch it play itself.",
+        "zh-CN": "内置引擎的中国象棋：三档难度、提示、让 AI 代走一步，也可以让 AI 接手你这方，两家 AI 自己下给你看。"
+      },
+      "capabilities": [
+        "clipboard.write"
+      ],
+      "file": "qing.xiangqi-0.1.2.qmod",
+      "sizeBytes": 31808,
+      "payloadBytes": 98054,
+      "sha256": "5881eb3f757b8d81391f6543b77967237591d50eef77239088f06969ae5fe21f",
+      "payloadHash": "c6cedab8ce8f15eecfec5c518ca842cbac7cdad9a1041ff039b37914659c5de7"
     }
   ]
 }

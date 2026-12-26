@@ -1,17 +1,23 @@
 package com.qingtoolbox.android
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,7 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -34,8 +39,10 @@ import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,6 +57,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,13 +66,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -72,8 +86,23 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 
-/** Number of module tiles per row on the home grid. */
-private const val MODULE_GRID_COLUMNS = 2
+/** Narrowest a home tile may get before the grid drops a column. */
+private const val MODULE_TILE_MIN_WIDTH_DP = 170
+
+/**
+ * Taps on the app icon in About that unlock the debug section.
+ *
+ * Hidden rather than listed so ordinary use never runs into it, and counted here rather than
+ * in the view model because a missed tap is a gesture problem, not shell state.
+ */
+private const val DEBUG_MODE_TAP_COUNT = 5
+
+/**
+ * Tiles per row on the home grid: two on a phone held upright, more once the window is wide
+ * enough (landscape, foldables, tablets) that two tiles would each stretch across half of it.
+ */
+internal fun moduleGridColumns(screenWidthDp: Int): Int =
+    (screenWidthDp / MODULE_TILE_MIN_WIDTH_DP).coerceIn(2, 4)
 
 /** Route pattern of a module's page. The pattern is what the navigation graph reports. */
 private const val MODULE_DETAIL_ROUTE = "shell/module/{moduleId}"
@@ -107,12 +136,23 @@ private val shellDestinations = listOf(
     ShellDestination.Settings,
 )
 
+/** Where the shell is published. Shown, and opened, from the About card. */
+private const val QINGTOOLBOX_REPOSITORY_URL = "https://github.com/QingMo-A/QingToolbox"
+
 @Composable
-fun QingToolboxApp(viewModel: QingToolboxViewModel) {
+fun QingToolboxApp(viewModel: QingToolboxViewModel, offerTap: Int = 0) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     QingToolboxTheme(appearance = uiState.appearance) {
-        QingToolboxShell(viewModel = viewModel, uiState = uiState)
+        var desktopPeer by remember { mutableStateOf<PairedDevice?>(null) }
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+            QingToolboxShell(viewModel, uiState, offerTap) { desktopPeer = it }
+            desktopPeer?.let { peer ->
+                val context = LocalContext.current
+                val session = remember(context) { DeviceDiscoverySessionStore.get(context) }
+                DesktopPanel(peer, session) { desktopPeer = null }
+            }
+        }
     }
 }
 
@@ -120,11 +160,16 @@ fun QingToolboxApp(viewModel: QingToolboxViewModel) {
 private fun QingToolboxShell(
     viewModel: QingToolboxViewModel,
     uiState: QingToolboxUiState,
+    offerTap: Int,
+    openDesktop: (PairedDevice) -> Unit,
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
     val transferSession = remember(context) { QingTransferProcessSessionStore.get(context) }
     val incomingTransfer by transferSession.connection.incomingOffer.collectAsStateWithLifecycle()
+    val appOpenRequest by DeviceCommands.openRequests.collectAsStateWithLifecycle()
+    val apkPrompt by DeviceApkInstall.prompts.collectAsStateWithLifecycle()
+    val fileProgress by transferSession.connection.progress.collectAsStateWithLifecycle()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val openModuleId = backStackEntry?.arguments?.getString(MODULE_ID_ARGUMENT)
@@ -139,7 +184,7 @@ private fun QingToolboxShell(
         if (uri != null) viewModel.importModule(uri)
     }
 
-    LaunchedEffect(incomingTransfer) {
+    LaunchedEffect(incomingTransfer,offerTap) {
         if (incomingTransfer != null && currentRoute != ShellDestination.Devices.route) {
             navigateTo(navController, ShellDestination.Devices.route)
         }
@@ -156,6 +201,124 @@ private fun QingToolboxShell(
         }
     }
 
+    when (val prompt = apkPrompt) {
+        is DeviceApkInstall.Prompt.Receive -> {
+            val apk = prompt.request.apk
+            val size = android.text.format.Formatter.formatFileSize(context, apk.size.toLong())
+            var needsPermission by remember(prompt) { mutableStateOf(!context.packageManager.canRequestPackageInstalls()) }
+            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                needsPermission = !context.packageManager.canRequestPackageInstalls()
+            }
+            AlertDialog(
+                onDismissRequest = { DeviceApkInstall.decideReceipt(context, prompt, false) },
+                title = { Text(stringResource(R.string.device_command_apk_title)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.device_command_apk_body, prompt.request.peer, apk.name, size))
+                        if (needsPermission) Text(stringResource(R.string.device_command_apk_permission_help))
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        if (context.packageManager.canRequestPackageInstalls()) {
+                            DeviceApkInstall.decideReceipt(context, prompt, true)
+                        } else {
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:${context.packageName}")))
+                            }.onFailure { DeviceApkInstall.decideReceipt(context, prompt, true) }
+                        }
+                    }) {
+                        Text(stringResource(if (needsPermission) R.string.device_command_apk_permission
+                            else R.string.device_command_apk_receive))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { DeviceApkInstall.decideReceipt(context, prompt, false) }) {
+                        Text(stringResource(R.string.qing_transfer_reject))
+                    }
+                },
+            )
+        }
+        is DeviceApkInstall.Prompt.Confirm -> if (prompt.request.automatic) {
+            // Never start an activity from a background receiver. A notification tap resumes this UI.
+            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                DeviceApkInstall.confirm(context, prompt, true)
+            }
+        } else AlertDialog(
+            onDismissRequest = { DeviceApkInstall.confirm(context, prompt, false) },
+            title = { Text(stringResource(R.string.device_command_apk_ready_title)) },
+            text = { Text(stringResource(R.string.device_command_apk_ready_body, prompt.request.apk.name)) },
+            confirmButton = {
+                TextButton(onClick = { DeviceApkInstall.confirm(context, prompt, true) }) {
+                    Text(stringResource(R.string.device_command_apk_system_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { DeviceApkInstall.confirm(context, prompt, false) }) {
+                    Text(stringResource(R.string.qing_transfer_reject))
+                }
+            },
+        )
+        null -> Unit
+    }
+    val remoteSession by RemoteControl.session.collectAsStateWithLifecycle()
+    val remoteActive = remoteSession?.approved?.collectAsStateWithLifecycle()?.value == true
+    val controlling = remoteSession?.controlling?.collectAsStateWithLifecycle()?.value == true
+    var showRemote by remember(remoteSession) { mutableStateOf(false) }
+    val manualReason = remoteSession?.manual?.collectAsStateWithLifecycle()?.value
+    remoteSession?.takeIf { (!remoteActive && manualReason != null) || showRemote }?.let { request ->
+        val canEnable = uiState.rootAccess == RootAccessState.GRANTED && request.mayRequestWifi && RemoteControl.wifiOff(context)
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (remoteActive) showRemote = false },
+            title = { Text(if (remoteActive) "远程控制 · ${request.name}" else "允许远程控制？") },
+            text = { Text(if (remoteActive) (if (controlling) "对方可查看并操作屏幕。本次连接不设时限，关闭此面板不会断开。" else "已授权，正在等待无线调试连接。")
+                else (when (manualReason) {
+                    RemoteGate.LOCKED -> "收到请求时手机已锁屏，本次需确认。\n"
+                    RemoteGate.WIFI -> "未检测到无线调试开启，本次需确认。\n"
+                    RemoteGate.NOTIFICATIONS -> "无法显示远控状态通知，本次需确认。\n"
+                    else -> ""
+                }) + "${request.name} 请求查看屏幕并操作手机。仅允许可信电脑。30 秒内未确认将拒绝。" +
+                    if (canEnable) "同意将使用 Root 临时开启系统无线调试，其他已获 ADB 授权的电脑也可能连接。会话结束时尝试关闭。" else "如未连接，请在无线调试设置中配对。") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    if (remoteActive) request.stop() else {
+                        request.temporaryWifi = canEnable
+                        request.decision.complete(true)
+                    }
+                }) {
+                    Text(if (remoteActive) "结束控制" else if (canEnable) "临时开启并允许本次" else "仅允许本次")
+                }
+            },
+            dismissButton = {
+                if (!remoteActive) androidx.compose.material3.TextButton(onClick = { request.stop() }) { Text("拒绝") }
+                else androidx.compose.material3.TextButton(onClick = {
+                    runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+                }) { Text("无线调试设置") }
+            },
+        )
+    }
+    appOpenRequest?.takeIf { apkPrompt == null && (remoteSession == null || remoteActive && !showRemote) }?.let { request ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { DeviceCommands.decideOpen(context, request, false) },
+            title = { Text(stringResource(R.string.device_command_open_title)) },
+            text = { Text(stringResource(R.string.device_command_open_body, request.peerName, request.packageName)) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { DeviceCommands.decideOpen(context, request, true) }) {
+                    Text(stringResource(R.string.device_command_open_confirm))
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { DeviceCommands.decideOpen(context, request, false) }) {
+                    Text(stringResource(R.string.qing_transfer_reject))
+                }
+            },
+        )
+    }
+    // Receive progress is process-wide and remains visible on any foreground page.
+    fileProgress?.takeIf { it.receiving }?.let {
+        QingTransferProgressDialog(it, transferSession.connection::cancelTransfer)
+    }
     Scaffold(
         topBar = {
             QingTopAppBar(
@@ -172,17 +335,47 @@ private fun QingToolboxShell(
                     null
                 },
                 title = {
-                    Text(
-                        text = openModule?.displayName(languageTag)
-                            ?: openModuleId
-                            ?: stringResource(currentShell.labelRes),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    val moduleTitle = openModule?.displayName(languageTag) ?: openModuleId
+                    if (moduleTitle != null) {
+                        Text(
+                            text = moduleTitle,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(currentShell.labelRes),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            // Settings names the edition beside the version in its own hero, so
+                            // the title row leaves it out there rather than showing one pill twice.
+                            if (currentShell != ShellDestination.Settings) {
+                                QingEditionBadge(edition = uiState.edition, compact = true)
+                            }
+                        }
+                    }
                 },
-                actions = when {
-                    currentShell == ShellDestination.Modules && openModuleId == null -> {
-                        {
+                actions = {
+                    if (remoteActive) {
+                        androidx.compose.material3.FilledTonalButton(
+                            onClick = { showRemote = true },
+                            modifier = Modifier.padding(end = 6.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
+                            colors = androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer),
+                        ) {
+                            val name = remoteSession?.name.orEmpty()
+                            Text((if (controlling) "● 受控于 " else "连接中 · ") + name.take(10) + if (name.length > 10) "…" else "",
+                                style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
+                    }
+                    if (currentShell == ShellDestination.Modules && openModuleId == null) {
                             if (uiState.busy) {
                                 CircularProgressIndicator(
                                     modifier = Modifier
@@ -198,9 +391,7 @@ private fun QingToolboxShell(
                                     )
                                 }
                             }
-                        }
                     }
-                    else -> null
                 },
             )
         },
@@ -242,13 +433,15 @@ private fun QingToolboxShell(
                 HomeScreen(
                     modules = state.modules,
                     loadedIds = state.loadedIds,
+                    rootAccess = state.rootAccess,
                     onModuleClick = { module -> navigateTo(navController, moduleDetailRoute(module.id)) },
-                    onImportClick = { importLauncher.launch(arrayOf("*/*")) },
+                    onManageModules = { navigateTo(navController, ShellDestination.Modules.route) },
                 )
             }
             composable(ShellDestination.Modules.route) {
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
                 ModulesScreen(
+                    enhanced = state.edition == ToolboxEdition.ENHANCED,
                     modules = state.modules,
                     loadedIds = state.loadedIds,
                     query = state.query,
@@ -269,23 +462,29 @@ private fun QingToolboxShell(
                     ModuleDetailScreen(
                         module = module,
                         loaded = loaded,
+                        edition = state.edition,
                         session = if (loaded) viewModel.runtime.sessionFor(module.id) else null,
                         onLoad = { viewModel.loadModule(module.id) },
                         onUnload = { viewModel.unloadModule(module.id) },
                         onDelete = { viewModel.deleteModule(module.id) },
+                        onOpenSettings = { navigateTo(navController, ShellDestination.Settings.route) },
                     )
                 }
             }
             // Device connectivity stays on the shell: it is core plumbing shared with the
             // desktop host rather than an installable module.
             composable(ShellDestination.Devices.route) {
-                DeviceHubScreen()
+                DeviceHubScreen(openDesktop)
             }
             composable(ShellDestination.Settings.route) {
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
                 SettingsScreen(
                     currentAppearance = state.appearance,
+                    rootAccess = state.rootAccess,
+                    debugMode = state.debugMode,
                     onAppearanceSelected = viewModel::selectAppearance,
+                    onToggleDebugMode = viewModel::toggleDebugMode,
+                    onSendDebugNotification = viewModel::sendDebugNotification,
                 )
             }
         }
@@ -312,17 +511,20 @@ private fun currentLanguageTag(): String {
 private fun HomeScreen(
     modules: List<InstalledMobileModule>,
     loadedIds: Set<String>,
+    rootAccess: RootAccessState,
     onModuleClick: (InstalledMobileModule) -> Unit,
-    onImportClick: () -> Unit,
+    onManageModules: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val languageTag = currentLanguageTag()
     val heroContentColor = LocalQingAppearance.current.contentColorOnAccent()
-    val moduleRows = remember(modules) { modules.chunked(MODULE_GRID_COLUMNS) }
+    val edition = rootAccess.edition
+    val columns = moduleGridColumns(LocalConfiguration.current.screenWidthDp)
+    val moduleRows = remember(modules, columns) { modules.chunked(columns) }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = QingScreenPadding,
+        verticalArrangement = Arrangement.spacedBy(QingSectionGap),
     ) {
         item {
             QingHeroCard(modifier = Modifier.fillMaxWidth()) {
@@ -345,7 +547,7 @@ private fun HomeScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = stringResource(R.string.home_welcome_title),
+                            text = "QingToolbox",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = heroContentColor,
@@ -353,9 +555,10 @@ private fun HomeScreen(
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = stringResource(
-                                R.string.home_status_line,
+                                R.string.home_summary,
                                 BuildConfig.VERSION_NAME,
                                 modules.size,
+                                modules.count { it.id in loadedIds },
                             ),
                             style = MaterialTheme.typography.labelMedium,
                             color = heroContentColor,
@@ -364,32 +567,47 @@ private fun HomeScreen(
                 }
             }
         }
-        item { ModuleSectionTitle(stringResource(R.string.nav_modules)) }
+        item {
+            QingSectionHeader(
+                title = stringResource(R.string.nav_modules),
+                trailing = if (modules.isNotEmpty()) {
+                    { TextButton(onClick = onManageModules) { Text(stringResource(R.string.home_modules_manage)) } }
+                } else {
+                    null
+                },
+            )
+        }
         items(moduleRows) { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Intrinsic height lets every tile in a row stretch to the tallest one, so a tile
+            // carrying an edition badge does not leave its neighbour short.
+            Row(
+                modifier = Modifier.height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(QingSectionGap),
+            ) {
                 row.forEach { module ->
                     ModuleTile(
                         module = module,
                         loaded = module.id in loadedIds,
+                        locked = !edition.allows(module.requiredEdition),
                         languageTag = languageTag,
                         onClick = { onModuleClick(module) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
                     )
                 }
                 // Keeps a short last row aligned with the grid columns above it.
-                repeat(MODULE_GRID_COLUMNS - row.size) {
+                repeat(columns - row.size) {
                     Spacer(Modifier.weight(1f))
                 }
             }
         }
         if (modules.isEmpty()) {
             item {
-                ModuleEmptyCard(
-                    title = stringResource(R.string.modules_empty_title),
-                    body = stringResource(R.string.modules_empty_body),
-                    actionLabel = stringResource(R.string.modules_import_action),
-                    onAction = onImportClick,
-                )
+                // Home states the fact only, directly under the heading it belongs to. The
+                // import hint and its button live on the Modules page, where the + that does
+                // the importing actually is.
+                ModuleEmptyCard(title = stringResource(R.string.modules_empty_title))
             }
         }
     }
@@ -398,6 +616,7 @@ private fun HomeScreen(
 /** The module list, with the one search box and the loading-state filter above it. */
 @Composable
 private fun ModulesScreen(
+    enhanced: Boolean,
     modules: List<InstalledMobileModule>,
     loadedIds: Set<String>,
     query: String,
@@ -422,10 +641,13 @@ private fun ModulesScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = QingScreenPadding,
+        verticalArrangement = Arrangement.spacedBy(QingSectionGap),
     ) {
         item { ModuleSearchField(value = query, onValueChange = onQueryChange) }
+        if (filter == MobileModuleFilter.ALL && "小黑盒每日签到H币".contains(query.trim(), ignoreCase = true)) {
+            item(key = "builtin:heybox") { HeyboxCard(enhanced) }
+        }
         item {
             ModuleFilterRow(
                 selected = filter,
@@ -473,13 +695,17 @@ private fun ModulesScreen(
 private fun ModuleDetailScreen(
     module: InstalledMobileModule,
     loaded: Boolean,
+    edition: ToolboxEdition,
     session: MobileModuleSession?,
     onLoad: () -> Unit,
     onUnload: () -> Unit,
     onDelete: () -> Unit,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val languageTag = currentLanguageTag()
+    val needsEnhanced = module.requiredEdition == ToolboxEdition.ENHANCED
+    val locked = !edition.allows(module.requiredEdition)
     var confirmDelete by remember(module.id) { mutableStateOf(false) }
 
     if (loaded && session != null) {
@@ -527,8 +753,8 @@ private fun ModuleDetailScreen(
     } else {
         LazyColumn(
             modifier = modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = QingScreenPadding,
+            verticalArrangement = Arrangement.spacedBy(QingSectionGap),
         ) {
             item {
                 QingCard(modifier = Modifier.fillMaxWidth()) {
@@ -545,7 +771,15 @@ private fun ModuleDetailScreen(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Spacer(Modifier.height(4.dp))
-                                ModuleLoadChip(loaded = false)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ModuleLoadChip(loaded = false)
+                                    if (needsEnhanced) {
+                                        QingEditionBadge(edition = ToolboxEdition.ENHANCED, compact = true)
+                                    }
+                                }
                             }
                         }
                         val description = module.description(languageTag)
@@ -558,6 +792,18 @@ private fun ModuleDetailScreen(
                             )
                         }
                     }
+                }
+            }
+            if (locked) {
+                item {
+                    QingNoticeCard(
+                        icon = Icons.Outlined.Lock,
+                        title = stringResource(R.string.modules_enhanced_required_title),
+                        body = stringResource(R.string.modules_enhanced_required_body),
+                        tone = QingNoticeTone.ROOT,
+                        actionLabel = stringResource(R.string.modules_open_settings),
+                        onAction = onOpenSettings,
+                    )
                 }
             }
             item {
@@ -585,7 +831,7 @@ private fun ModuleDetailScreen(
                     }
                 }
             }
-            item { ModuleSectionTitle(stringResource(R.string.modules_detail_capabilities)) }
+            item { QingSectionHeader(title = stringResource(R.string.modules_detail_capabilities)) }
             item {
                 QingCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(18.dp)) {
@@ -597,6 +843,7 @@ private fun ModuleDetailScreen(
                 QingPrimaryButton(
                     onClick = onLoad,
                     modifier = Modifier.fillMaxWidth(),
+                    enabled = !locked,
                 ) {
                     Text(stringResource(R.string.modules_load))
                 }
@@ -666,27 +913,47 @@ private fun formatModuleSize(bytes: Long): String = when {
 @Composable
 private fun SettingsScreen(
     currentAppearance: AppearanceTheme,
+    rootAccess: RootAccessState,
+    debugMode: Boolean,
     onAppearanceSelected: (AppearanceTheme) -> Unit,
+    onToggleDebugMode: () -> Unit,
+    onSendDebugNotification: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showThemeDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
+    var showDeviceLogs by remember { mutableStateOf(false) }
     val currentLanguage = AppLanguageManager.current()
-    // Each label is resolved in composable scope first: `joinToString`'s lambda is not a
-    // composable context, so `stringResource` cannot be called inside it.
-    val themeNameSummary = AppearanceTheme.entries
-        .map { theme -> stringResource(theme.labelRes) }
-        .joinToString("  ·  ")
+    val context = LocalContext.current
     // Read once so the section tiles, the version chip and the cards they sit inside all
     // resolve to the same radius for the active theme.
     val cardCornerRadius = LocalQingAppearance.current.cardCornerRadius
-    val controlCornerRadius = LocalQingAppearance.current.controlCornerRadius
-    val controlBorderColor = LocalQingAppearance.current.controlBorderColor
     val heroContentColor = LocalQingAppearance.current.contentColorOnAccent()
+    val uriHandler = LocalUriHandler.current
+    // Android 13 and up gate every notification behind a runtime grant, and the debug section
+    // is the one place the shell posts one on its own behalf. Asking next to the action keeps
+    // the prompt out of the launch path, where an unrooted phone would never need it.
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        // The post reports its own outcome, so a refusal needs no second branch here: nothing
+        // was shown, and the debug row says so.
+        onSendDebugNotification()
+    }
+    val sendDebugNotification = {
+        val ungranted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        if (ungranted) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            onSendDebugNotification()
+        }
+    }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = QingScreenPadding,
+        verticalArrangement = Arrangement.spacedBy(QingSectionGap),
     ) {
         // The page opens with what the app is and what is configured, rather than
         // dropping straight into a list of controls.
@@ -718,22 +985,27 @@ private fun SettingsScreen(
                             fontWeight = FontWeight.SemiBold,
                             color = heroContentColor,
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = BuildConfig.VERSION_NAME,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontFamily = FontFamily.Monospace,
-                            color = heroContentColor,
-                        )
+                        Spacer(Modifier.height(6.dp))
+                        // The version and the edition together say exactly which build is
+                        // running here and what it may do; this is the one place both appear.
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            QingEditionBadge(edition = rootAccess.edition)
+                            Text(
+                                text = BuildConfig.VERSION_NAME,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                color = heroContentColor,
+                            )
+                        }
                     }
                 }
             }
         }
         item {
-            SettingsSectionCard(
-                title = stringResource(R.string.settings_appearance),
-                body = stringResource(R.string.settings_appearance_body),
-            ) {
+            SettingsSectionCard(title = stringResource(R.string.settings_appearance)) {
                 SettingsActionRow(
                     onClick = { showThemeDialog = true },
                     leading = {
@@ -762,19 +1034,10 @@ private fun SettingsScreen(
                         stringResource(currentAppearance.labelRes),
                     ),
                 )
-                SettingsInlineNote(
-                    text = themeNameSummary + "   " + stringResource(
-                        R.string.settings_theme_count,
-                        AppearanceTheme.entries.size,
-                    ),
-                )
             }
         }
         item {
-            SettingsSectionCard(
-                title = stringResource(R.string.settings_language),
-                body = stringResource(R.string.settings_language_body),
-            ) {
+            SettingsSectionCard(title = stringResource(R.string.settings_language)) {
                 SettingsActionRow(
                     onClick = { showLanguageDialog = true },
                     leading = {
@@ -799,54 +1062,115 @@ private fun SettingsScreen(
         }
         item {
             SettingsSectionCard(title = stringResource(R.string.settings_about)) {
-                // The badge sits on its own line rather than trailing the text. Sharing one
-                // row made the column narrow enough that "本地优先的双端工具箱" broke after
-                // six characters and the caption next to it wrapped to three lines, both of
-                // which read as a layout fault rather than a deliberate stack.
-                Column(
+                // The version is not repeated here: the hero at the top of this page already
+                // shows it next to the edition, and two copies of one string read as noise.
+                Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    // Five taps on the mark unlock the Debug section at the bottom of this
+                    // page. A raw tap detector rather than `clickable` keeps the reveal
+                    // unadvertised: no ripple, no touch role, nothing that reads as "this
+                    // icon is a control".
+                    val debugTaps = remember { mutableIntStateOf(0) }
+                    QingIconSurface(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .pointerInput(onToggleDebugMode) {
+                                detectTapGestures {
+                                    debugTaps.intValue += 1
+                                    if (debugTaps.intValue >= DEBUG_MODE_TAP_COUNT) {
+                                        debugTaps.intValue = 0
+                                        onToggleDebugMode()
+                                    }
+                                }
+                            },
+                        cornerRadius = cardCornerRadius,
+                        // Draw the mark the launcher shows, so the About card identifies the app
+                        // by the same icon the user pressed to get here. The foreground vector
+                        // is the launcher icon's inner art, which is why it sits on its own
+                        // background colour rather than on a theme surface.
+                        containerColor = colorResource(R.color.qing_icon_background),
                     ) {
-                        QingIconSurface(
-                            modifier = Modifier.size(44.dp),
-                            cornerRadius = cardCornerRadius,
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Info,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.settings_about_body),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = stringResource(R.string.settings_shell_contract),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        Icon(
+                            painter = painterResource(R.drawable.ic_launcher_foreground),
+                            contentDescription = null,
+                            // The mark is drawn in two colours; any Material tint would flatten
+                            // it into one.
+                            tint = Color.Unspecified,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
-                    // The badge is the single place the version appears; the row above it
-                    // already names the app, so repeating the number in the caption made
-                    // the same string show twice.
-                    VersionBadge(
-                        version = BuildConfig.VERSION_NAME,
-                        cornerRadius = controlCornerRadius,
-                        borderColor = controlBorderColor,
+                    Column(modifier = Modifier.weight(1f)) {
+                        // The card opens on the product name, not a tagline: the icon beside
+                        // it and the author and repository below already say what this is and
+                        // who to ask about it.
+                        Text(
+                            text = stringResource(R.string.settings_about_product),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_about_author),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.settings_about_repository,
+                                QINGTOOLBOX_REPOSITORY_URL,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable {
+                                // A device with no browser has nothing to hand the URL to, and
+                                // an unopenable link must not take the settings page down.
+                                runCatching { uriHandler.openUri(QINGTOOLBOX_REPOSITORY_URL) }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        item {
+            SettingsSectionCard(title = stringResource(R.string.device_logs_title)) {
+                SettingsActionRow(onClick = { showDeviceLogs = true }, leading = {
+                    Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                }, headline = stringResource(R.string.device_logs_open), supporting = stringResource(R.string.device_logs_summary))
+            }
+        }
+        // Unlocked by five taps on the icon above, and placed last so a shell that has never
+        // been unlocked reads exactly as it did before this section existed.
+        if (debugMode) {
+            item {
+                SettingsSectionCard(title = stringResource(R.string.settings_debug)) {
+                    SettingsActionRow(
+                        onClick = sendDebugNotification,
+                        leading = {
+                            QingIconSurface(
+                                modifier = Modifier.size(44.dp),
+                                cornerRadius = cardCornerRadius,
+                                // `primaryContainer` is the one container role every appearance
+                                // overrides, so this tile stays in the theme instead of
+                                // falling back to Material's default terracotta.
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Notifications,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                        },
+                        headline = stringResource(R.string.settings_debug_send_notification),
+                        supporting = stringResource(R.string.settings_debug_send_notification_body),
                     )
                 }
             }
         }
     }
+    if (showDeviceLogs) DeviceDiagnosticsDialog(onDismiss = { showDeviceLogs = false })
     if (showThemeDialog) {
         ThemeChooserDialog(
             current = currentAppearance,
@@ -866,36 +1190,14 @@ private fun SettingsScreen(
     }
 }
 
-/**
- * A titled settings group.
- *
- * The heading carries a one-line explanation because the three settings here are not
- * self-evident from their labels alone — "Appearance" and "Language" say what they
- * change, not what changes them. The body is what the settings page was missing when it
- * was a flat list of three identical rows.
- */
+/** A titled settings group. */
 @Composable
 private fun SettingsSectionCard(
     title: String,
-    body: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Column(modifier = Modifier.padding(start = 2.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            if (body != null) {
-                Text(
-                    text = body,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        QingSectionHeader(title = title)
         QingCard(modifier = Modifier.fillMaxWidth()) {
             Column(content = content)
         }
@@ -934,39 +1236,6 @@ private fun SettingsActionRow(
         DisclosureIndicator()
     }
 }
-
-/** A quiet caption below a section's rows. */
-@Composable
-private fun SettingsInlineNote(text: String) {
-    Text(
-        text = text,
-        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
-
-/** The version, shown as a monospace chip so it reads as data rather than a caption. */
-@Composable
-private fun VersionBadge(
-    version: String,
-    cornerRadius: Dp,
-    borderColor: Color,
-) {
-    val shape = RoundedCornerShape(cornerRadius)
-    Text(
-        text = version,
-        modifier = Modifier
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            .border(LocalQingAppearance.current.borderWidth, borderColor, shape)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        style = MaterialTheme.typography.labelMedium,
-        fontFamily = FontFamily.Monospace,
-        color = MaterialTheme.colorScheme.primary,
-    )
-}
-
 
 /**
  * One shared shape for both appearance pickers.

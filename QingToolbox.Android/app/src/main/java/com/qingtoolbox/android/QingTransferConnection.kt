@@ -8,9 +8,14 @@ import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,19 +51,38 @@ internal data class QingTransferProgress(
     val receiving: Boolean,
 )
 
-private data class QingTransferPendingSend(
-    val uri: Uri,
-    val name: String,
-    val size: Long,
-)
-
 internal class QingTransferConnection(
     private val context: Context,
     private val discovery: QingTransferDiscovery,
     private val friendlyName: String,
     private val receivePreferences: QingTransferReceivePreferencesStore? = null,
 ) {
-    private fun stage(message: String) = Log.d("QingTransferStage", message)
+    private fun stage(message: String, failure: Throwable? = null) {
+        // Legacy call sites can carry byte counts; only approved stage names enter the journal.
+        val event = when {
+            message.startsWith("connect-start") -> DiagnosticEvent.TRANSFER_CONNECT
+            message == "connect-accepted" -> DiagnosticEvent.TRANSFER_CONNECTED
+            message == "offer-sent" -> DiagnosticEvent.TRANSFER_OFFER_SENT
+            message.startsWith("offer-received") -> DiagnosticEvent.TRANSFER_OFFER_RECEIVED
+            message == "offer-response accepted=true" || message == "incoming-decision accepted=true" -> DiagnosticEvent.TRANSFER_ACCEPTED
+            message == "connect-rejected" || message == "offer-response accepted=false" || message == "incoming-decision accepted=false" -> DiagnosticEvent.TRANSFER_REJECTED
+            message == "result-received ok=true" || message == "receive-completed" -> DiagnosticEvent.TRANSFER_COMPLETED
+            message.startsWith("connect-failed") || message.contains("exception") || message == "result-received ok=false" -> DiagnosticEvent.TRANSFER_FAILED
+            message == "connect-invalid-protocol" -> DiagnosticEvent.TRANSFER_FAILED
+            else -> return
+        }
+        val reason = when {
+            message == "connect-invalid-protocol" || message == "result-received ok=false" || failure is TransferException -> DiagnosticReason.PROTOCOL
+            failure != null -> DeviceDiagnostics.failureReason(failure)
+            message.startsWith("connect-failed") -> DiagnosticReason.NETWORK
+            event == DiagnosticEvent.TRANSFER_FAILED -> DiagnosticReason.UNEXPECTED
+            else -> DiagnosticReason.NONE
+        }
+        Log.d("QingTransferStage", "event=${event.name} reason=${reason.name}")
+        DeviceDiagnostics.record(event, reason,
+            if (event == DiagnosticEvent.TRANSFER_FAILED) DiagnosticLevel.WARNING else DiagnosticLevel.INFO,
+            peerId = targetDeviceId)
+    }
     private val resolver: ContentResolver = context.applicationContext.contentResolver
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(QingTransferConnectionState.IDLE)
@@ -76,6 +100,7 @@ internal class QingTransferConnection(
 
     private var socket: Socket? = null
     private var ioJob: Job? = null
+    private var connectJob: Job? = null
     private var transferJob: Job? = null
     private var incomingDecision: CompletableDeferred<Uri?>? = null
     private var outgoingDecision: CompletableDeferred<Boolean>? = null
@@ -85,116 +110,119 @@ internal class QingTransferConnection(
     var targetDeviceId: String? = null
     var targetAddress: String? = null
 
-    init { discovery.onIncomingSocket = { client -> ioJob = scope.launch { handleIncoming(client) } } }
+    init {
+        DeviceDiagnostics.initialize(context)
+        discovery.onIncomingSocket = { client -> ioJob = scope.launch { handleIncoming(client) } }
+    }
 
-    fun connect(peer: QingTransferPeer) = connect(peer, null)
-
-    private fun connect(peer: QingTransferPeer, initialSend: QingTransferPendingSend?) {
+    fun connect(peer: QingTransferPeer) {
         if (!QingTransferTarget.matches(peer, targetDeviceId, targetAddress)) return
         if (_state.value != QingTransferConnectionState.IDLE) return
         stage("connect-start endpoints=${peer.addresses.size} port=${peer.port}")
         _error.value = null
         _lastCompleted.value = null
         _state.value = QingTransferConnectionState.CONNECTING
-        ioJob = scope.launch {
+        connectJob = scope.launch {
             try {
                 var connected: Socket? = null
                 for (address in peer.addresses) {
+                    val candidate = Socket()
                     try {
-                        val candidate = Socket()
                         withTimeout(5_000) { candidate.connect(InetSocketAddress(address, peer.port), 5_000) }
+                        currentCoroutineContext().ensureActive()
                         stage("connect-socket-ok")
                         connected = candidate
                         break
-                    } catch (_: Exception) { }
+                    } catch (error: CancellationException) {
+                        runCatching { candidate.close() }
+                        throw error
+                    } catch (_: Exception) { runCatching { candidate.close() } }
                 }
                 val client = connected ?: throw IllegalStateException("unable")
                 socket = client
+                client.soTimeout = 5_000
                 withTimeout(5_000) {
                     QingTransferProtocol.write(client.getOutputStream(), QingTransferMessage.Hello(
                         "android", friendlyName, DeviceDiscoverySessionStore.get(context).ownId))
                         when (QingTransferProtocol.read(client.getInputStream())) {
                         QingTransferMessage.Accept -> {
                             stage("connect-accepted")
+                            incomingName = peer.displayName
                             _state.value = QingTransferConnectionState.CONNECTED
                             discovery.setConnectedPeer(peer.serviceName)
-                            initialSend?.let {
-                                stage("initial-send-dispatch")
-                                sendFile(it.uri, it.name, it.size)
-                            }
                         }
                         QingTransferMessage.Reject -> throw PeerRejectedException()
                         else -> throw ProtocolException()
                     }
                 }
+                client.soTimeout = 0
                 receiveUntilClosed(client)
             } catch (_: CancellationException) { throw CancellationException() }
             catch (error: PeerRejectedException) { stage("connect-rejected"); fail(QingTransferErrorCode.PEER_REJECTED, peer.serviceName) }
             catch (error: ProtocolException) { stage("connect-invalid-protocol"); fail(QingTransferErrorCode.INVALID_PROTOCOL, peer.serviceName) }
-            catch (error: Exception) { stage("connect-failed type=${error.javaClass.simpleName}"); fail(QingTransferErrorCode.UNABLE_TO_CONNECT, peer.serviceName) }
+            catch (error: Exception) { stage("connect-failed", error); fail(QingTransferErrorCode.UNABLE_TO_CONNECT, peer.serviceName) }
         }
     }
 
-    fun connectAndSend(peer: QingTransferPeer, uri: Uri, name: String, size: Long) {
-        if (_state.value != QingTransferConnectionState.IDLE ||
-            size !in 0..QingTransferProtocol.MAX_FILE_BYTES || !safeFileName(name)) {
-            _error.value = QingTransferErrorCode.TRANSFER_FAILED
-            return
+    @Synchronized
+    fun sendFile(uri: Uri, name: String, size: Long): Deferred<QingTransferErrorCode?> {
+        if (_state.value != QingTransferConnectionState.CONNECTED || size !in 0..QingTransferProtocol.MAX_FILE_BYTES || !safeFileName(name) ||
+            transferJob?.isActive == true || incomingDecision != null || _progress.value != null) {
+            return CompletableDeferred(QingTransferErrorCode.TRANSFER_FAILED)
         }
-        connect(peer, QingTransferPendingSend(uri, name, size))
-    }
-
-    fun sendFile(uri: Uri, name: String, size: Long) {
-        if (_state.value != QingTransferConnectionState.CONNECTED || size !in 0..QingTransferProtocol.MAX_FILE_BYTES || !safeFileName(name)) {
-            _error.value = QingTransferErrorCode.TRANSFER_FAILED
-            return
-        }
-        if (transferJob?.isActive == true) return
+        val client = socket ?: return CompletableDeferred(QingTransferErrorCode.DISCONNECTED)
         _lastCompleted.value = null
-        transferJob = scope.launch {
+        _error.value = null
+        val send = scope.async<QingTransferErrorCode?>(start = CoroutineStart.LAZY) {
+            var offered = false
             try {
-                stage("offer-send nameLength=${name.length} size=$size")
-                val client = socket ?: throw TransferException()
-                val decision = CompletableDeferred<Boolean>()
-                outgoingDecision = decision
-                val rawComplete = CompletableDeferred<Unit>()
-                outgoingRawComplete = rawComplete
-                QingTransferProtocol.write(client.getOutputStream(), QingTransferMessage.FileOffer(name, size))
-                stage("offer-sent")
-                val accepted = runCatching { withTimeout(120_000) { decision.await() } }.getOrNull()
-                if (accepted == null) throw TransferException()
-                if (!accepted) {
-                    stage("offer-response accepted=false")
-                    _error.value = QingTransferErrorCode.PEER_REJECTED
-                    return@launch
-                }
-                stage("offer-response accepted=true")
-                val digest = MessageDigest.getInstance("SHA-256")
-                resolver.openInputStream(uri)?.use { input ->
-                    stage("raw-send-begin declared=$size")
+                val input = resolver.openInputStream(uri) ?: throw TransferException()
+                input.use {
+                    val decision = CompletableDeferred<Boolean>()
+                    outgoingDecision = decision
+                    val rawComplete = CompletableDeferred<Unit>()
+                    outgoingRawComplete = rawComplete
+                    offered = true
+                    QingTransferProtocol.write(client.getOutputStream(), QingTransferMessage.FileOffer(name, size))
+                    stage("offer-sent")
+                    val accepted = withTimeoutOrNull(120_000) { decision.await() }
+                    if (accepted == null) throw TransferException()
+                    if (!accepted) {
+                        stage("offer-response accepted=false")
+                        return@async QingTransferErrorCode.PEER_REJECTED
+                    }
+                    stage("offer-response accepted=true")
+                    _progress.value = QingTransferProgress(name, 0, size, false)
+                    val digest = MessageDigest.getInstance("SHA-256")
                     streamToSocket(input, client.getOutputStream(), size, name, digest)
-                } ?: throw TransferException()
-                if (_progress.value?.completed != size) throw TransferException()
-                val result = CompletableDeferred<Boolean>()
-                resultDecision = result
-                QingTransferProtocol.write(client.getOutputStream(), QingTransferMessage.FileEnd(digest.digest().hexLower()))
-                stage("raw-send-end declared=$size; file-end-sent")
-                rawComplete.complete(Unit)
-                if (!withTimeoutOrFalse(result, 30_000)) throw TransferException()
-                if (!result.await()) throw TransferException()
-                stage("result-received ok=true")
-                _progress.value = null
-                _lastCompleted.value = name
-            } catch (_: CancellationException) {
-                _error.value = QingTransferErrorCode.CANCELED
+                    if (_progress.value?.completed != size) throw TransferException()
+                    val result = CompletableDeferred<Boolean>()
+                    resultDecision = result
+                    QingTransferProtocol.write(client.getOutputStream(), QingTransferMessage.FileEnd(digest.digest().hexLower()))
+                    stage("raw-send-end declared=$size; file-end-sent")
+                    rawComplete.complete(Unit)
+                    val saved = withTimeoutOrNull(30_000) { result.await() } ?: throw TransferException()
+                    if (!saved) return@async QingTransferErrorCode.TRANSFER_FAILED
+                    stage("result-received ok=true")
+                    _progress.value = null
+                    _lastCompleted.value = name
+                    null
+                }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
-                stage("send-exception type=${error.javaClass.simpleName}")
-                _error.value = QingTransferErrorCode.TRANSFER_FAILED
+                stage("send-exception", error)
+                // After an incomplete offer or byte stream, the next offer needs a fresh socket.
+                if (offered) closeToIdle(expectedSocket = client, cancelSend = false)
+                QingTransferErrorCode.TRANSFER_FAILED
             } finally {
                 outgoingDecision = null; outgoingRawComplete?.cancel(); outgoingRawComplete = null; resultDecision = null
                 if (_state.value == QingTransferConnectionState.CONNECTED) _progress.value = null
             }
         }
+        transferJob = send
+        send.start()
+        return send
     }
 
     fun cancelTransfer() { transferJob?.cancel(); transferJob = null; _progress.value = null; disconnect() }
@@ -239,7 +267,11 @@ internal class QingTransferConnection(
         scope.launch { runCatching { QingTransferProtocol.write(client.getOutputStream(), QingTransferMessage.Reject) }; closeToIdle(client) }
     }
 
-    fun disconnect() { closeToIdle() }
+    fun disconnect() {
+        ioJob?.cancel()
+        connectJob?.cancel()
+        closeToIdle()
+    }
     fun clearError() { _error.value = null }
     fun clearCompletion() { _lastCompleted.value = null; _error.value = null }
     fun reportTransferFailure() { _error.value = QingTransferErrorCode.TRANSFER_FAILED }
@@ -305,6 +337,10 @@ internal class QingTransferConnection(
                         })
             }.singleOrNull()
             if (trusted == null || hello == null) {
+                val known = pairing.paired.firstOrNull { it.discoveryId == hello?.deviceId }
+                DeviceDiagnostics.record(DiagnosticEvent.TRANSFER_REJECTED,
+                    if (known != null && known.id !in pairing.online) DiagnosticReason.AUTH_NOT_FRESH else DiagnosticReason.IDENTITY_MISMATCH,
+                    DiagnosticLevel.WARNING, peerId = known?.id, throttle = true)
                 runCatching { QingTransferProtocol.write(client.getOutputStream(), QingTransferMessage.Reject) }
                 client.close(); return
             }
@@ -346,44 +382,69 @@ internal class QingTransferConnection(
     }
 
     private suspend fun handleIncomingFile(client: Socket, offer: QingTransferMessage.FileOffer) {
-        if (incomingDecision != null || transferJob?.isActive == true) {
+        val decision = synchronized(this) {
+            if (incomingDecision != null || transferJob?.isActive == true) null
+            else CompletableDeferred<Uri?>().also { incomingDecision = it }
+        }
+        if (decision == null) {
             runCatching { QingTransferProtocol.write(client.getOutputStream(), QingTransferMessage.FileReject) }
             return
         }
-        val decision = CompletableDeferred<Uri?>()
         _lastCompleted.value = null
-        incomingDecision = decision
-        _incomingOffer.value = QingTransferFileOffer(offer.name, offer.size)
-        defaultDestination(QingTransferFileOffer(offer.name, offer.size), requireAutoAccept = true)?.let { decision.complete(it) }
-        val destination = try { withTimeoutOrNull(120_000) { decision.await() } }
-            finally { incomingDecision = null; _incomingOffer.value = null }
-        if (destination == null) {
-            stage("incoming-decision accepted=false")
-            runCatching { QingTransferProtocol.write(client.getOutputStream(), QingTransferMessage.FileReject) }
-            return
-        }
+        _error.value = null
+        val notifyResult = receivePreferences().autoAccept
+        val peerName = incomingName ?: _incomingPeer.value?.displayName ?: "QingToolbox"
+        var destination: Uri? = null
+        var succeeded = false
         try {
+            // Only the process-level receiver creates the automatic destination. Compose must
+            // not repeat this operation and leave a second empty file behind.
+            destination = defaultDestination(QingTransferFileOffer(offer.name, offer.size), requireAutoAccept = true)
+            if (destination == null) {
+                _incomingOffer.value = QingTransferFileOffer(offer.name, offer.size)
+                try {
+                    TransferReceiveNotifications.request(context, peerName, offer.name, offer.size)
+                    destination = withTimeoutOrNull(120_000) { decision.await() }
+                } finally {
+                    TransferReceiveNotifications.cancelRequest(context)
+                }
+            }
+            val outputUri = destination
+            if (outputUri == null) {
+                stage("incoming-decision accepted=false")
+                runCatching { QingTransferProtocol.write(client.getOutputStream(), QingTransferMessage.FileReject) }
+                return
+            }
             stage("incoming-decision accepted=true")
+            _progress.value = QingTransferProgress(offer.name, 0, offer.size, true)
+            _incomingOffer.value = null
             QingTransferProtocol.write(client.getOutputStream(), QingTransferMessage.FileAccept)
             stage("accept-sent; raw-receive-begin declared=${offer.size}")
             val digest = MessageDigest.getInstance("SHA-256")
-            resolver.openOutputStream(destination, "w")?.use { output ->
+            resolver.openOutputStream(outputUri, "w")?.use { output ->
                 streamFromSocket(client.getInputStream(), output, offer.size, offer.name, digest)
             } ?: throw TransferException()
             val end = QingTransferProtocol.read(client.getInputStream())
             val ok = end is QingTransferMessage.FileEnd && end.sha256 == digest.digest().hexLower()
             stage("raw-receive-end declared=${offer.size}; file-end-received hashMatch=$ok")
-            runCatching { QingTransferProtocol.write(client.getOutputStream(), QingTransferMessage.FileResult(ok)) }
-            if (!ok) runCatching { DocumentsContract.deleteDocument(resolver, destination) }
             if (!ok) throw TransferException()
+            runCatching { QingTransferProtocol.write(client.getOutputStream(), QingTransferMessage.FileResult(true)) }
             _progress.value = null
             _lastCompleted.value = offer.name
+            succeeded = true
+            stage("receive-completed")
         } catch (error: Exception) {
-            stage("receive-exception type=${error.javaClass.simpleName}")
-            runCatching { DocumentsContract.deleteDocument(resolver, destination) }
-            _error.value = QingTransferErrorCode.TRANSFER_FAILED
+            stage("receive-exception", error)
+            destination?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
+            _error.value = if (error is CancellationException) QingTransferErrorCode.CANCELED else QingTransferErrorCode.TRANSFER_FAILED
             _progress.value = null
             runCatching { QingTransferProtocol.write(client.getOutputStream(), QingTransferMessage.FileResult(false)) }
+            if (error is CancellationException) throw error
+        } finally {
+            incomingDecision = null
+            _incomingOffer.value = null
+            _progress.value = null
+            if (notifyResult) TransferReceiveNotifications.post(context, peerName, offer.name, offer.size, succeeded)
         }
     }
 
@@ -411,10 +472,12 @@ internal class QingTransferConnection(
         output.flush()
     }
 
-    private fun closeToIdle(expectedSocket: Socket? = null) {
+    @Synchronized
+    private fun closeToIdle(expectedSocket: Socket? = null, cancelSend: Boolean = true) {
         if (expectedSocket != null && socket !== expectedSocket) { runCatching { expectedSocket.close() }; return }
         ioJob = null
-        transferJob?.cancel()
+        connectJob = null
+        if (cancelSend) transferJob?.cancel()
         runCatching { socket?.close() }
         socket = null; incomingName = null; incomingDecision?.cancel(); incomingDecision = null
         outgoingDecision?.cancel(); outgoingDecision = null; resultDecision?.cancel(); resultDecision = null

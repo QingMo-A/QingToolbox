@@ -26,6 +26,7 @@ android {
         targetSdk = 35
         versionCode = 2
         versionName = "0.1.1-alpha"
+        buildConfigField("String", "DEVICE_DIAGNOSTICS_BUILD", "\"$buildStamp\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

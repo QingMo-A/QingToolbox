@@ -45,8 +45,29 @@ internal object DevicePairingProtocol {
             return plain[0] == 'A'.code.toByte()
         }
 
-        fun receiveMessage(socket: Socket): ByteArray {
-            val encrypted = readFrame(socket)
+        fun receiveMessage(socket: Socket): ByteArray = receiveBounded(socket, maxFrame)
+        fun receiveScreenFrame(input: DataInputStream, scratch: ByteArray, frame: ByteArray, size: Int) {
+            require(size in 1..frame.size && scratch.size >= 32784)
+            var offset = 0
+            while (offset < size) {
+                val length = minOf(32768, size - offset)
+                require(input.readUnsignedShort() == length + 16)
+                input.readFully(scratch, 0, length + 16)
+                val count = ciphers.receiver.decryptWithAd(null, scratch, 0, frame, offset, length + 16)
+                require(count == length)
+                offset += length
+            }
+        }
+
+        fun receiveApkChunk(socket: Socket, expectedSize: Int): ByteArray {
+            require(expectedSize in 1..DeviceApkInstall.CHUNK_BYTES)
+            return receiveBounded(socket, expectedSize + 16).also {
+                require(it.size == expectedSize) { "Invalid APK chunk size" }
+            }
+        }
+
+        private fun receiveBounded(socket: Socket, limit: Int): ByteArray {
+            val encrypted = readFrame(socket, limit)
             val plain = ByteArray(encrypted.size)
             val count = ciphers.receiver.decryptWithAd(null, encrypted, 0, plain, 0, encrypted.size)
             return plain.copyOf(count)
@@ -62,6 +83,7 @@ internal object DevicePairingProtocol {
         initiator: Boolean,
         handshakePrologue: ByteArray = prologue,
     ): Result {
+        socket.tcpNoDelay = true
         require(privateKey.size == 32 && validHello(own))
         val state = HandshakeState(pattern, if (initiator) HandshakeState.INITIATOR else HandshakeState.RESPONDER)
         try {
@@ -117,17 +139,18 @@ internal object DevicePairingProtocol {
 
     private fun writeFrame(socket: Socket, message: ByteArray) {
         require(message.size in 1..maxFrame)
-        DataOutputStream(socket.getOutputStream()).apply {
+        val buffer = java.io.ByteArrayOutputStream(2 + message.size)
+        DataOutputStream(buffer).apply {
             writeShort(message.size)
             write(message)
-            flush()
         }
+        socket.getOutputStream().write(buffer.toByteArray())
     }
 
-    private fun readFrame(socket: Socket): ByteArray {
+    private fun readFrame(socket: Socket, limit: Int = maxFrame): ByteArray {
         val input = DataInputStream(socket.getInputStream())
         val length = input.readUnsignedShort()
-        require(length in 1..maxFrame) { "Invalid pairing frame length" }
+        require(length in 1..limit) { "Invalid pairing frame length" }
         return ByteArray(length).also(input::readFully)
     }
 

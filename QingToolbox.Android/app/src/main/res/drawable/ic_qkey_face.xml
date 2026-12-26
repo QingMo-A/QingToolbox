@@ -1,0 +1,5 @@
+<!-- Nieobie/Game-Icon-Pack, CC0, svg/no-padding/11-symbols/emoji-02.svg -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="10" android:viewportHeight="10">
+    <path android:fillColor="#434A56" android:pathData="M3.046 5.997a.5.5 0 0 1 .707 0l.008.006q.017.016.057.047a1.95 1.95 0 0 0 2.42-.047l.009-.006.078-.065a.501.501 0 0 1 .629.772l-.017.016-.031.029a2.799 2.799 0 0 1-.491.34 2.95 2.95 0 0 1-3.32-.34l-.032-.029-.017-.016a.5.5 0 0 1 0-.707M2.9 2.55c.5 0 .8.4.8 1s-.3 1-.8 1-.8-.4-.8-1 .3-1 .8-1m4.2 0c.5 0 .8.4.8 1s-.3 1-.8 1-.8-.4-.8-1 .3-1 .8-1" />
+</vector>

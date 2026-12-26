@@ -10,13 +10,20 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -34,6 +41,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -49,8 +58,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -203,8 +214,15 @@ fun QingPrimaryButton(
                 defaultElevation = style.controlElevation,
                 pressedElevation = style.controlElevation + style.pressedEmphasis.dp,
             ),
-            content = content,
-        )
+        ) {
+            // Same spacing as the gradient path below, so an icon beside a label sits the
+            // same distance from it whichever appearance is active.
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                content = content,
+            )
+        }
         return
     }
     // Painted by hand rather than handed to `Button` as a container colour, for two reasons.
@@ -687,3 +705,158 @@ fun QingStatusDot(
 
 private val QingStatusOnline = Color(0xFF1E8E3E)
 private val QingStatusOffline = Color(0xFFD93025)
+
+/** Outer padding of every shell page, so switching tabs never moves the content edge. */
+val QingScreenPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp)
+
+/** Gap between the cards and sections of a page. */
+val QingSectionGap = 12.dp
+
+/**
+ * Heading above a group of cards.
+ *
+ * Every page uses this one style, so a section reads the same on Home, Devices and Settings
+ * instead of each page choosing its own size and colour.
+ */
+@Composable
+fun QingSectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 2.dp, top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f),
+        )
+        trailing?.invoke()
+    }
+}
+
+/**
+ * The colours that mean "root".
+ *
+ * Stated outright for the same reason as the status dot: the Enhanced mark must say the same
+ * thing in every appearance, and `primary` is green in one and violet in the next. The fill
+ * and its ink are for the opaque badge, which then reads on any background including the
+ * hero gradients; [QingRootAccent] is the darker tone for icons drawn straight on a surface,
+ * at roughly 4:1 against both the light and the dark ones.
+ */
+private val QingEnhancedFill = Color(0xFFF5A524)
+private val QingEnhancedInk = Color(0xFF2B1A00)
+val QingRootAccent = Color(0xFFB26A00)
+
+val ToolboxEdition.icon: ImageVector
+    get() = when (this) {
+        ToolboxEdition.STANDARD -> Icons.Outlined.Shield
+        ToolboxEdition.ENHANCED -> Icons.Outlined.Bolt
+    }
+
+/** Pill naming an edition: the active one in headers, or the one a module needs. */
+@Composable
+fun QingEditionBadge(
+    edition: ToolboxEdition,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
+    val style = LocalQingAppearance.current
+    val shape = RoundedCornerShape(percent = 50)
+    val enhanced = edition == ToolboxEdition.ENHANCED
+    val fill = if (enhanced) QingEnhancedFill else MaterialTheme.colorScheme.surfaceContainerHighest
+    val ink = if (enhanced) QingEnhancedInk else MaterialTheme.colorScheme.onSurfaceVariant
+    val outline = if (enhanced) QingEnhancedFill else style.controlBorderColor
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(fill)
+            .border(style.borderWidth, outline, shape)
+            .padding(
+                horizontal = if (compact) 7.dp else 10.dp,
+                vertical = if (compact) 2.dp else 4.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = edition.icon,
+            contentDescription = null,
+            tint = ink,
+            modifier = Modifier.size(if (compact) 12.dp else 14.dp),
+        )
+        Text(
+            text = stringResource(edition.labelRes),
+            style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = ink,
+            maxLines = 1,
+        )
+    }
+}
+
+enum class QingNoticeTone { NEUTRAL, ROOT, ERROR }
+
+/**
+ * A card that tells the reader one thing about the current situation, and — when the shell
+ * can act on it — offers the action that changes it.
+ */
+@Composable
+fun QingNoticeCard(
+    icon: ImageVector,
+    body: String,
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    tone: QingNoticeTone = QingNoticeTone.NEUTRAL,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    val accent = when (tone) {
+        QingNoticeTone.NEUTRAL -> MaterialTheme.colorScheme.primary
+        QingNoticeTone.ROOT -> QingRootAccent
+        QingNoticeTone.ERROR -> MaterialTheme.colorScheme.error
+    }
+    QingCard(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = if (onAction != null) 6.dp else 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier
+                    .padding(top = 1.dp)
+                    .size(22.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                if (title != null) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (tone == QingNoticeTone.ERROR) accent else MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                }
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (tone == QingNoticeTone.ERROR && title == null) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (actionLabel != null && onAction != null) {
+                    // Pulled left by the button's own padding, so its label lines up with the text.
+                    TextButton(onClick = onAction, modifier = Modifier.offset(x = (-12).dp)) {
+                        Text(actionLabel)
+                    }
+                }
+            }
+        }
+    }
+}

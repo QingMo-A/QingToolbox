@@ -15,6 +15,7 @@ deleting removes it again.
 | [`qing.device-info-0.1.0.qmod`](qing.device-info-0.1.0.qmod) | 设备信息 / Device Info | 2.7 KB | `device.info`, `clipboard.write` |
 | [`qing.qr-code-0.1.0.qmod`](qing.qr-code-0.1.0.qmod) | 二维码 / QR Code | 2.7 KB | `graphics.qr`, `graphics.share`, `clipboard.write` |
 | [`qing.file-hash-0.1.0.qmod`](qing.file-hash-0.1.0.qmod) | 文件哈希 / File Hash | 2.8 KB | `file.hash`, `clipboard.write` |
+| [`qing.xiangqi-0.1.2.qmod`](qing.xiangqi-0.1.2.qmod) | 象棋 / Chinese Chess | 31 KB | `clipboard.write` |
 
 [`index.json`](index.json) is the catalog: id, version, capabilities, size, whole-file
 SHA-256 and payload hash for each package. The shell does not read it — it exists so a mirror,

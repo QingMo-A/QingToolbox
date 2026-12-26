@@ -18,6 +18,14 @@ data class InstalledMobileModule(
 
     val version: String get() = manifest.version
 
+    /** Enhanced as soon as the module declares any root capability, Standard otherwise. */
+    val requiredEdition: ToolboxEdition
+        get() = if (manifest.capabilities.any(MobileModuleCapabilities::requiresRoot)) {
+            ToolboxEdition.ENHANCED
+        } else {
+            ToolboxEdition.STANDARD
+        }
+
     fun displayName(languageTag: String): String = manifest.displayName.resolve(languageTag)
 
     fun description(languageTag: String): String = manifest.description.resolve(languageTag)
