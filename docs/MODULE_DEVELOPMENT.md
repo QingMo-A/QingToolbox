@@ -20,6 +20,20 @@ and every security decision; the module owns its own state machine and system ca
 
 ### 1. Wire contract
 
+#### Module introduction formatting
+
+`module.json.description`, localized `module.description`, and catalog descriptions
+are text, not executable HTML. The Windows host renders actual line breaks,
+literal `\n`, and legacy `/n` as new lines. Prefer JSON `\n` for new manifests.
+Use `[label](https://example.com/project)` for a named link, or a bare HTTP/HTTPS URL.
+URLs are not rewritten when their paths contain `/n` (such as `/news`). Links open
+the system browser through a main-window-only host command; file/custom schemes,
+credentials, control characters and backslashes are rejected. Clicking a link
+does not select its module card or initiate an official-module download.
+
+The same renderer is used for module cards, details, running modules and official
+repository entries. Themes/fonts come from the toolbox. HTML remains escaped text.
+
 Read [`../protocol/README.md`](../protocol/README.md) first. In short:
 
 - One UTF-8 JSON object per line over host-created stdin/stdout pipes. A frame is capped at **1 MiB**.
@@ -93,13 +107,24 @@ Field notes:
 - `loadMode` is `Manual` or `Startup`. `Startup` still requires explicit user authorization at runtime.
 - `permissions` (`FileRead`, `FileWrite`, `ProcessStart`, `Network`, `Clipboard`, `WindowControl`) is a
   **declaration for user awareness** — it is not an enforced sandbox.
+- `hostCapabilities` declares enforced host services, independently of process permissions.
+  Modules can also declare `notification.show` and `dialog.show` to call the
+  toolbox's information cards and interactive dialogs through the shared SDK's
+  `showNotification` / `showDialog`. Source identity, structured controls,
+  lifetime, limits and returned input are enforced by the host; see
+  [Popup services](../protocol/module-api.v1.md#popup-services).
+  File pickers use `fileDialog.openFiles`, `fileDialog.openDirectory`, and
+  `fileDialog.saveFile`. Omission grants none; unknown or duplicate values are rejected.
+  See [module API v1](../protocol/module-api.v1.md#file-selection-services) for the
+  contract, bounds, cancellation behavior, and shared SDK examples. Do not add a
+  Tauri capability keyed to a new module ID or depend directly on the dialog plugin.
 - `icon` must be a module-relative SVG below the module root. Absolute paths, traversal, missing files,
   unsupported formats, and reparse points are rejected or fall back to the host icon.
 
 ### 4. Module Web window
 
 A Web UI is served over the host-owned `qmod://` protocol into a separate Tauri window labelled
-`module-<moduleId>`. The page may call three host commands:
+`module-<hex-encoded moduleId>`. The page may call the module-scoped host commands:
 
 ```ts
 import { invoke } from '@tauri-apps/api/core'
@@ -116,12 +141,17 @@ Rules:
   A page can never supply an arbitrary module ID or filesystem path, and the manifest `operations`
   allowlist is still applied before the Rust runtime forwards the request.
 - `get_module_window_context` returns the module ID, name, version, validated icon, protocol version,
+  API version, supported `hostApiCapabilities`, declared `hostCapabilities`,
   `appearancePreset`, `theme`, and operation names. It never returns the module directory, executable
   path, or data directory.
 - Wait for the host-owned presentation context before rendering language- or appearance-sensitive content.
   Do not implement a second module splash screen — the host owns the startup surface.
 - The `module-*` capability grants only Tauri core IPC. Filesystem and process permissions are **not**
   inherited by the WebView.
+- Use shared SDK `selectFiles`, `selectDirectory`, and `selectSavePath` for native
+  pickers. They call `module_file_dialog`; the host derives caller identity and
+  checks the manifest. All canceled selections return `null`. No file is read or written
+  by this command. Older host builds without this service require a one-time upgrade.
 
 #### Appearance
 

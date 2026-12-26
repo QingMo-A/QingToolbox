@@ -2,7 +2,7 @@
 param([switch]$ForceRebuild)
 $ErrorActionPreference = 'Stop'
 $cache = Join-Path $PSScriptRoot 'tauri-build-cache.mjs'
-foreach ($module in @('canary', 'launcher', 'pdf', 'texttools', 'windowtopmost', 'powerguard', 'screenpin', 'liveactivity')) {
+foreach ($module in @('canary', 'convert', 'launcher', 'pdf', 'texttools', 'windowtopmost', 'powerguard', 'screenpin', 'liveactivity')) {
     & node $cache check $module
     if (-not $ForceRebuild -and $LASTEXITCODE -eq 0) {
         Write-Host "Reusing unchanged Tauri module: $module"

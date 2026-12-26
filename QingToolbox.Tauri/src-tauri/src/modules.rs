@@ -84,6 +84,7 @@ pub struct ModuleRecord {
     /// Host-originated events the module explicitly accepts. This keeps the
     /// event pipe capability-scoped instead of ambient for every module.
     pub events: BTreeSet<String>,
+    pub host_capabilities: BTreeSet<module_api::HostCapability>,
     pub source: ModuleSource,
 }
 
@@ -162,7 +163,8 @@ pub fn discover_modules(roots: &[ModuleRoot]) -> DiscoveryResult {
                 .to_string();
             // File transfer is compiled into the host, not a hidden module.
             // Leave legacy package/data on disk, but never load its process.
-            if directory_name.eq_ignore_ascii_case("qing.qingtransfer") {
+            if directory_name.eq_ignore_ascii_case("qing.qingtransfer")
+                || directory_name.eq_ignore_ascii_case("qing.liveactivity") {
                 continue;
             }
             // The WPF updater owns this journal/staging directory in the
@@ -195,7 +197,7 @@ pub fn discover_modules(roots: &[ModuleRoot]) -> DiscoveryResult {
             if manifest
                 .id
                 .as_deref()
-                .is_some_and(|id| id.eq_ignore_ascii_case("qing.qingtransfer"))
+                .is_some_and(|id| id.eq_ignore_ascii_case("qing.qingtransfer") || id.eq_ignore_ascii_case("qing.liveactivity"))
             {
                 continue;
             }
@@ -257,6 +259,10 @@ pub fn discover_modules(roots: &[ModuleRoot]) -> DiscoveryResult {
                         web_entry,
                         operations,
                         events,
+                        host_capabilities: module_api::requested_capabilities(
+                            manifest.extra.get("hostCapabilities"),
+                        )
+                        .expect("valid manifest must have validated host capabilities"),
                         source: root.source,
                     },
                 );
@@ -415,6 +421,12 @@ fn validate_manifest(
     validate_permissions(manifest.permissions.as_deref(), &mut issues);
     validate_operations(manifest.operations.as_deref(), &mut issues);
     validate_events(manifest.events.as_deref(), &mut issues);
+    if let Err(code) = module_api::requested_capabilities(manifest.extra.get("hostCapabilities")) {
+        issues.push(issue(
+            code,
+            "模块 hostCapabilities 必须是无重复的已支持宿主能力名称数组。",
+        ));
+    }
 
     match manifest.entry.as_deref() {
         Some(entry)
@@ -818,6 +830,49 @@ mod tests {
         assert!(result.payload.modules[0].valid);
         assert_eq!(result.payload.modules[0].api_version, Some(1));
         let _ = fs::remove_dir_all(temp);
+    }
+
+    #[test]
+    fn discovers_host_capabilities_without_a_module_id_allowlist() {
+        let (temp, root) = temp_module(
+            "third-party",
+            r#"{"id":"third.party","name":"Other publisher","version":"1.0.0","apiVersion":1,"entry":"entry.exe","runtimeType":"Process","runtimeIsolation":"OutOfProcess","loadMode":"Manual","hostCapabilities":["fileDialog.openDirectory","fileDialog.saveFile"]}"#,
+        );
+        let result = discover_modules(&[root]);
+        assert!(result.payload.modules[0].valid);
+        assert_eq!(
+            result.records["third.party"].host_capabilities,
+            BTreeSet::from([
+                module_api::HostCapability::OpenDirectory,
+                module_api::HostCapability::SaveFile
+            ])
+        );
+        let _ = fs::remove_dir_all(temp);
+    }
+
+    #[test]
+    fn invalid_host_capability_declarations_never_create_runtime_records() {
+        for (value, code) in [
+            ("null", "hostCapabilitiesInvalid"),
+            ("[1]", "hostCapabilitiesInvalid"),
+            (
+                "[\"fileDialog.openFiles\",\"fileDialog.openFiles\"]",
+                "hostCapabilitiesInvalid",
+            ),
+            ("[\"filesystem.readAll\"]", "hostCapabilityUnsupported"),
+        ] {
+            let manifest = format!(
+                r#"{{"id":"demo.caps","name":"Capabilities","version":"1.0.0","entry":"entry.exe","runtimeType":"Process","runtimeIsolation":"OutOfProcess","loadMode":"Manual","hostCapabilities":{value}}}"#
+            );
+            let (temp, root) = temp_module("caps", &manifest);
+            let result = discover_modules(&[root]);
+            assert!(result.records.is_empty());
+            assert!(result.payload.modules[0]
+                .issues
+                .iter()
+                .any(|issue| issue.code == code));
+            let _ = fs::remove_dir_all(temp);
+        }
     }
 
     #[test]

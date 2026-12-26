@@ -63,6 +63,7 @@ export interface SettingsSnapshot {
   startupFullscreen?: boolean
   infoPopupCorner?: InfoPopupCorner
   infoPopupAnimation?: boolean
+  floatingBadgeSize?: number
   infoPopupDurationMs?: number
   infoPopupDismissSeconds?: number
   closeBehaviorMessage: string
@@ -167,6 +168,7 @@ export const isSettingsSnapshot = (value: unknown): value is SettingsSnapshot =>
   (value.startupFullscreen === undefined || typeof value.startupFullscreen === 'boolean') &&
   (value.infoPopupCorner === undefined || ['rightTop', 'rightBottom', 'leftTop', 'leftBottom'].includes(value.infoPopupCorner as string)) &&
   (value.infoPopupAnimation === undefined || typeof value.infoPopupAnimation === 'boolean') &&
+  (value.floatingBadgeSize === undefined || typeof value.floatingBadgeSize === 'number' && Number.isInteger(value.floatingBadgeSize) && value.floatingBadgeSize >= 40 && value.floatingBadgeSize <= 100) &&
   (value.infoPopupDurationMs === undefined || typeof value.infoPopupDurationMs === 'number' && Number.isInteger(value.infoPopupDurationMs) && value.infoPopupDurationMs >= 100 && value.infoPopupDurationMs <= 2000) &&
   (value.infoPopupDismissSeconds === undefined || typeof value.infoPopupDismissSeconds === 'number' && Number.isInteger(value.infoPopupDismissSeconds) && value.infoPopupDismissSeconds >= 3 && value.infoPopupDismissSeconds <= 60) &&
   typeof value.closeBehaviorMessage === 'string' && typeof value.launchAtLogin === 'boolean' &&

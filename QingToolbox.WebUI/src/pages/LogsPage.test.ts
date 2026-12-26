@@ -57,7 +57,7 @@ describe('LogsPage everyday workspace', () => {
     expect(x.getSnapshot).not.toHaveBeenCalled()
   })
   it('does not reload a ready snapshot automatically', async () => { const x = page(); await flushPromises(); expect(x.getSnapshot).not.toHaveBeenCalled() })
-  it('shows the snapshot refresh time', () => expect(page().wrapper.text()).toContain('Last refreshed'))
+  it('shows the snapshot refresh time on the live badge', () => expect(page().wrapper.get('.logs-live').attributes('title')).toContain('Last refreshed'))
   it('formats log times with the effective locale', async () => { const format=vi.spyOn(Date.prototype,'toLocaleTimeString').mockReturnValue('localized-time'); const x=page(); expect(format).toHaveBeenCalledWith('en-US'); chinese(); await x.wrapper.vm.$nextTick(); expect(format.mock.calls.some(call=>call[0]==='zh-CN')).toBe(true); format.mockRestore() })
   it('computes the All count', () => expect(severityButtons(page().wrapper)[0].text()).toContain('4'))
   it('computes the Information count', () => expect(severityButtons(page().wrapper)[1].text()).toContain('2'))

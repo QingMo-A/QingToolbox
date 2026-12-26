@@ -794,8 +794,10 @@ impl ModuleRuntimeManager {
 
     fn log_failure<T>(&self, module_id: &str, operation: &str, result: &Result<T, RuntimeError>) {
         if let Err(error) = result {
+            let late_poll = operation == "invoke/getState" && error.code == "moduleNotRunning"
+                && self.snapshots.get(module_id).is_some_and(|s| matches!(s.state, ModuleRuntimeState::Stopped | ModuleRuntimeState::Deactivated));
             self.diagnostics.record(
-                Level::Error,
+                if late_poll { Level::Information } else { Level::Error },
                 module_id,
                 self.generation(module_id),
                 operation,
@@ -1258,6 +1260,7 @@ mod tests {
             web_entry: None,
             operations: BTreeSet::from(["allowed".to_string()]),
             events: BTreeSet::new(),
+            host_capabilities: BTreeSet::new(),
             source: ModuleSource::Bundled,
         };
         let mut manager = ModuleRuntimeManager::new();
@@ -1290,6 +1293,7 @@ mod tests {
             web_entry: None,
             operations: BTreeSet::new(),
             events: BTreeSet::from(["allowed.event".to_string()]),
+            host_capabilities: BTreeSet::new(),
             source: ModuleSource::Bundled,
         };
         let error = ModuleRuntimeManager::new()
@@ -1371,6 +1375,7 @@ mod tests {
             web_entry: None,
             operations: BTreeSet::from(["ping".to_string()]),
             events: BTreeSet::new(),
+            host_capabilities: BTreeSet::new(),
             source: ModuleSource::Bundled,
         };
         let mut manager = ModuleRuntimeManager::new();

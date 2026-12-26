@@ -72,6 +72,39 @@ Noise XX 的消息顺序与 AEAD 语义以 [Noise 官方规范](https://noisepro
 
 Windows 现状用 DPAPI 保护本机静态私钥；Android 方案需要以 Android Keystore 支持的密钥保护材料，例如用 Keystore 密钥加密/封装应用生成的 Noise 私钥。**不得直接声称所有 Android 版本都可把 X25519 私钥作为不可导出的硬件密钥**；设备与系统支持差异须真机验证，并在威胁模型中区分“Keystore 中的封装密钥”和“握手时进入进程内存的 Noise 私钥”。重装或丢失私钥后旧配对失效，不自动认回旧设备。[Android Keystore](https://developer.android.com/privacy-and-security/keystore)。
 
+### 4.1 局域网设备指令 `QDC1`
+
+Windows 与 Android 通过同一个发现监听器接收 `QDC1`。每条 TCP 连接使用独立 Noise XX 握手，prologue 为 UTF-8 `QingToolbox device commands v1`。握手和加密记录沿用 `QDP1` 的两字节大端长度，控制记录密文上限 1024 字节。发送请求前核对配对公钥、发现 ID 和平台。接收端再次检查当前关系和本机开关，普通指令只接受亲密设备。关闭附近发现、撤销配对或关闭指令开关会停止接收指令。
+
+普通指令每条连接传输一条 JSON 请求和一条 JSON 响应。请求字段为 `version: 1`、`method`，并按下表附带可选或必需字段。响应含 `version: 1` 和 `result` 对象或 `error` 错误码。桌面程序带 `qing-device.exe`，通过同一局域网发现目标并输出 JSON，可供 AI 或本地脚本调用。
+
+| 指令 | 参数与结果 |
+| --- | --- |
+| `device.capabilities.get` | 双端返回 `platform` 和 `methods` |
+| `device.info.get` | 双端返回平台和工具箱版本，安卓另含系统版本和型号 |
+| `device.battery.get` | 双端返回电池存在状态、已知百分比和充电状态 |
+| `android.apps.list` | 可选 `offset`，返回可启动应用包名以及 `nextOffset` |
+| `android.app.open` | 必需 `packageName`，手机端显示请求设备和包名并等待用户确认，超时 30 秒 |
+| `android.adb.setup.request` | 无额外参数。Windows → Android 11+，手机端单独允许该已配对电脑并开启局域网指令时，发送跳转开发者选项的短时通知。结果 `promptPosted` 不代表 ADB 已开启或配对。 |
+| `android.apk.install` | Windows → Android。CLI 接收本地 APK 路径，线上仅传 `apkName` 和 `apkSize`（1 到 268435456 字节）及 APK 内容 |
+
+接收开关在「设备」页，默认关闭。无线调试设置请求是亲密关系规则的唯一例外：已配对的 Windows 设备可以在 Android 设备菜单中由用户单独授权此请求。关闭总开关、撤销授权或解除配对后不能发送请求。通知不包含配对码，也不会更改系统设置。Android 的 ADB 授权可在「无线调试」系统页面单独撤销。
+
+自动化调用方先运行 `qing-device.exe schema` 读取本地结构化指令表，再用 `qing-device.exe list` 读取配对 ID，用 `device.capabilities.get` 查询目标的实际版本支持。退出码 0 表示成功，1 表示失败，标准输出每次只有一条 JSON。调用可能产生变更的指令前，应由本地调用方确定用户指定的设备和参数。
+
+APK 安装专用流：发送 JSON 元数据后，手机必须在 60 秒内批准接收并具备请求安装权限，才返回 `result.ready: true`。发送端随后发送准确的 `apkSize` 字节，32 KiB 的完整 Noise 明文记录（最后一帧允许不足），密文记录最大 32784 字节。其他控制帧仍为 1024 字节上限。手机用 Android PackageInstaller 暂存 APK，系统安装界面必须由用户确认。收到系统成功回调后，才返回 `result.installed: true` 及可用的 `packageName`。超时或断线未收到最终状态时，调用方不能将其当作成功，也不应自动重试。普通文件传输不具备此权限。
+
+### 4.2 本地无线 ADB（可选）
+
+Windows 的 `qing-device.exe adb ...` 调用本机 Android SDK Platform-Tools（从 `ANDROID_HOME`、`ANDROID_SDK_ROOT` 或 `PATH` 查找）。它不走 QDC1，也不让局域网对端、模块或 WebUI 调用本机 ADB。Android 手机使用系统「开发者选项 → 无线调试」（Android 11 起），工具箱配对不会授予 Android 调试权限。
+
+1. `qing-device adb discover` 以 JSON 返回官方 adb 发现的 TLS 配对和连接端点。发现信息只用于定位，不能视为设备身份。
+2. 用户在手机上开启「使用配对码配对设备」。执行 `qing-device adb pair <配对地址> [连接地址]`，从标准输入提供手机显示的六位码，不放进命令行参数。官方 ADB 完成系统配对并尝试自动连接。仅在用户同时给出同一台手机当前的独立连接地址时，配对成功后可以使用该地址作为后备。
+3. `qing-device adb list` 获取当前在线状态。无法自动连接时，使用手机**无线调试主页面**的地址执行 `qing-device adb connect <连接地址>`，不要复用临时配对端口。
+4. 用当前结果中的 `transportId` 和 `serial` 明确选择设备，再调用 `adb info`、`adb install`（本地 APK，可覆盖同签名应用）或 `adb open`（包名）。参数和结构化错误见 `qing-device schema`。需要撤销系统授权时在手机上关闭无线调试，或在「已配对的设备」里忘记该电脑。
+
+Android 或厂商系统仍可限制或确认安装请求。无完整 Shell，不启用旧式 5555 调试，不在网络上暴露电脑的 ADB 服务。安装结果未知时先在目标手机核实，调用方不要自动重试。
+
 ## 5. 已配对设备的新会话：DCP/1 拟定
 
 当前 Windows 代码**尚未实现**本节。它将是文件、远控与状态共享的唯一入口；旧模块的明文 TCP 或仅靠探测的连接不能进入此层。
@@ -162,6 +195,15 @@ payload: bytes      // 控制流为 UTF-8 JSON；文件流为二进制
 - 已认证连接闲置时定期心跳，超时清理资源；心跳不代表系统权限仍有效。网络切换后必须重新认证，对文件可重新发起新传输，但远控不能自动恢复。
 - 实现不得把完整通知、视频帧、验证码、文件正文、私钥或 Noise 会话密钥写到普通日志。故障日志最多记操作类型、匿名会话 ID、稳定错误码和耗时。
 - 协议演进先增 `minor` 与显式能力，新增必需字段或加密/帧格式变化升 `major`；双方不能靠猜测对端版本。旧配对公钥可在兼容的主版本间保留，但每次新会话仍验证；发现版本和应用线协议版本分别处理。
+
+### 10.1 当前 QDM1 实现的恢复与耗时诊断（2026-11-04）
+
+- 发现恢复按已配对公钥分别调度。仅缺席设备首次约 30 秒后重查，随后按 60、120、240、300 秒退避，封顶 5 分钟；明确的管理通道失败可以触发该设备首次快速恢复，但同一设备的重复失败不能反复清零退避。其他设备首次失败仍可独立触发恢复，收到新的认证成功才重置该设备的恢复记录，不能用尚未过期的旧“在线”标志重置。
+- 新广告解析仍立即尝试认证，不等待上述计时。Windows 只刷新 DNS 浏览订阅；Android 已知服务别名时只重新解析该别名，无别名时才刷新浏览。不因此停止监听、撤销配对、重启文件传输或重放关系变更。
+- QDP1/QDM1 控制连接启用 `TCP_NODELAY`，长度头与消息体合并为一个写操作；大小端、帧限制、Noise prologue、人工确认和公钥验证完全不变。此优化减少小包缓冲造成的额外等待，不承诺消除无线省电、线程调度或密钥存储延迟。
+- 诊断新增 `ENDPOINT_CONNECT_SUCCEEDED`（TCP 建连）、`SECURE_HANDSHAKE_SUCCEEDED`（完成公钥核对的加密握手）、`MANAGEMENT_ACK_RECEIVED`（自动控制消息回执）以及可选数值 `durationMs`。主动心跳的成功/失败也记录总耗时；Android 另外记录 `IDENTITY_LOADED`，用于分离系统密钥读取延迟。时长来自单调时钟，包含协议/应用处理，不作为网络 RTT。只在自动消息中使用回执时长分析网络质量，人工确认耗时不具有这个意义。
+- `DISCOVERY_PEER_RETRY` 记录是哪一个匿名设备触发恢复；`HEARTBEAT_SKIPPED / ALREADY_IN_FLIGHT` 是去重行为，记为普通信息，不作为一次连接失败。诊断只含固定枚举、哈希标识及有界数值，不记录消息、验证码、文件正文、原始 IP 或密钥。设备日志每份最大 512 KiB，保留当前与上一份；新读取器兼容没有时长字段的旧日志。
+- 这些修改不实现 QDS1、不增加授权、不改变已有文件协议；单元测试不能替代熄屏、弱网、网络切换后的真实双端验收。
 
 ## 11. 双端验收门槛
 

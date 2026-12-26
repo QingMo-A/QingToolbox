@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue'
+import badgeMark from '../assets/QingToolbox.Mark.svg'
 import { invoke } from '@tauri-apps/api/core'
 import type { SettingsClient } from '../bridge/clients/SettingsClient'
 import type { ModuleClient } from '../bridge/clients/ModuleClient'
@@ -55,6 +56,23 @@ const isSavingUpdateChecks = ref(false)
 const hostUpdateInterval = ref('360')
 const moduleUpdateInterval = ref('60')
 const updateIntervalsValid = computed(() => String(hostUpdateInterval.value).trim() !== '' && String(moduleUpdateInterval.value).trim() !== '' && validUpdateInterval(Number(hostUpdateInterval.value)) && validUpdateInterval(Number(moduleUpdateInterval.value)))
+const badgeSize = ref(60)
+const savingBadge = ref(false)
+watch(() => settings.snapshot?.floatingBadgeSize, size => { badgeSize.value = size ?? 60 }, { immediate: true })
+async function saveBadge(size: number) {
+  if (!settings.snapshot || savingBadge.value || hostMutationDisabled.value) return
+  const previous = settings.snapshot.floatingBadgeSize ?? 60
+  badgeSize.value = size
+  if (previous === size) return
+  savingBadge.value = true
+  try {
+    await invoke('update_settings', { update: { floatingBadgeSize: size } })
+    settings.complete(await client.getSnapshot())
+  } catch {
+    badgeSize.value = previous
+    toast.show(t('settings.window.sizeFailed'), 'error')
+  } finally { savingBadge.value = false }
+}
 const isSavingInfoPopup = ref(false)
 const isPreviewingInfoPopup = ref(false)
 const infoPopupDuration = ref('380')
@@ -344,12 +362,10 @@ async function repairStartup() {
 <template>
   <QPage class="settings-page">
     <div class="settings-workspace-shell">
-      <header class="settings-header">
-        <div><h1>{{ t('settings.page.title') }}</h1></div>
-        <QButton :disabled="app.bridge !== 'Connected' || settings.status === 'loading' || isSynchronizingLanguage" @click="refresh"><QIcon name="refresh" /> {{ t(settings.status === 'loading' ? 'settings.page.refreshing' : 'settings.page.refresh') }}</QButton>
+      <header class="wpf-page-header settings-header">
+        <div><h1>{{ t('settings.page.title') }}</h1><p>{{ t('settings.page.subtitle') }}</p></div>
+        <QButton class="is-icon" :title="refreshed ? t('settings.page.lastRefreshed', { time: refreshed }) : t('settings.page.refresh')" :disabled="app.bridge !== 'Connected' || settings.status === 'loading' || isSynchronizingLanguage" @click="refresh"><QIcon name="refresh" /><span class="sr-only">{{ t(settings.status === 'loading' ? 'settings.page.refreshing' : 'settings.page.refresh') }}</span></QButton>
       </header>
-      <div class="settings-readonly"><QIcon name="statusInfo" /> {{ t('settings.page.readonly') }}</div>
-      <p v-if="refreshed" class="settings-refreshed">{{ t('settings.page.lastRefreshed', { time: refreshed }) }}</p>
       <div v-if="snapshotNotice" class="settings-snapshot-notice" role="status"><QIcon :name="settings.status === 'error' ? 'statusWarning' : 'statusInfo'" /><span>{{ snapshotNotice }}</span><QButton v-if="settings.status === 'error' && app.bridge === 'Connected'" @click="refresh">{{ t('settings.page.retry') }}</QButton></div>
 
       <div class="settings-workspace">
@@ -402,6 +418,16 @@ async function repairStartup() {
               </div>
               <label class="window-fullscreen-choice"><input type="checkbox" :checked="settings.snapshot.startupFullscreen ?? false" :disabled="hostMutationDisabled || isSavingWindow" @change="toggleStartupFullscreen" />{{ t('settings.window.startupFullscreen') }}</label>
               <div class="window-size-actions"><QButton :disabled="hostMutationDisabled || isSavingWindow" @click="useCurrentWindowSize">{{ t('settings.window.useCurrentSize') }}</QButton><QButton :disabled="hostMutationDisabled || isSavingWindow || !windowSizeValid" @click="saveWindowSize(false)">{{ t('settings.window.saveSize') }}</QButton><QButton :disabled="hostMutationDisabled || isSavingWindow || !windowSizeValid" @click="saveWindowSize(true)">{{ t('settings.window.applySize') }}</QButton></div>
+            </article>
+            <article v-if="settings.snapshot && TauriTransport.isAvailable()" class="settings-card badge-control">
+              <div>
+                <div class="settings-card-title"><h3>{{ t('settings.window.badgeSize') }}</h3><output>{{ badgeSize }} px</output></div>
+                <input type="range" min="40" max="100" step="1" v-model.number="badgeSize"
+                  :aria-label="t('settings.window.badgeSize')" :disabled="hostMutationDisabled || savingBadge"
+                  @change="saveBadge(badgeSize)" />
+                <QButton :disabled="hostMutationDisabled || savingBadge || badgeSize === 60" @click="saveBadge(60)">{{ t('settings.window.badgeDefault') }}</QButton>
+              </div>
+              <div class="badge-sample"><img :src="badgeMark" :width="badgeSize" :height="badgeSize" alt="" /></div>
             </article>
             <article v-if="settings.snapshot && TauriTransport.isAvailable()" class="settings-card info-popup-settings">
               <div class="settings-card-title"><h3>{{ t('settings.window.infoPopup') }}</h3>
@@ -509,4 +535,8 @@ async function repairStartup() {
     grid-template-columns: 1fr;
   }
 }
+.settings-card.badge-control { display:grid; grid-template-columns:minmax(0,1fr) 112px; gap:16px; align-items:center }
+.badge-control input[type=range] { width:100%; margin:12px 0; cursor:pointer; accent-color:var(--q-primary,#2563eb) }
+.badge-control output { font-variant-numeric:tabular-nums }
+.badge-sample { display:grid; place-items:center; height:112px; border-radius:16px; background:color-mix(in srgb,currentColor 5%,transparent) }
 </style>

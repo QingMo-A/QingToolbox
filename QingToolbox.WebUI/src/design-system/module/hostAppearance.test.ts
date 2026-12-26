@@ -48,7 +48,10 @@ describe('independently packaged module design system', () => {
     expect(css).toContain("@import '../tokens/tokens.css'")
     expect(css).toContain("@import '../tokens/appearancePresets.css'")
     expect(css).not.toContain('main.css')
-    for (const module of ['launcher', 'pdf', 'powerguard', 'screenpin', 'texttools', 'windowtopmost']) {
+    const icon = readFileSync(resolve('src/design-system/components/QIcon.vue'), 'utf8')
+    expect(icon).toContain('Segoe Fluent Icons')
+    expect(icon).toContain('Segoe MDL2 Assets')
+    for (const module of ['launcher', 'pdf', 'convert', 'powerguard', 'screenpin', 'texttools', 'windowtopmost']) {
       const root = resolve(moduleSource(module), 'ui-src')
       expect(readFileSync(resolve(root, 'src/main.ts'), 'utf8')).toContain('@qingtoolbox/module-ui/module.css')
       expect(readFileSync(resolve(root, 'src/App.vue'), 'utf8')).toContain('@qingtoolbox/module-ui')

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { displayDirectory } from './displayDirectory'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import QButton from '../design-system/components/QButton.vue'
@@ -46,7 +47,7 @@ onMounted(async () => {
   <QModal :open="true" :title="t('devices.transfer.receiveSettings')" :busy="busy" :close-label="t('devices.transfer.close')" @close="emit('close')">
     <p v-if="error" role="alert" class="receive-error">{{ error }}</p>
     <div class="receive-directory">
-      <span>{{ receive?.defaultDirectory || t('devices.transfer.noDirectory') }}</span>
+      <span :title="displayDirectory(receive?.defaultDirectory)">{{ displayDirectory(receive?.defaultDirectory) || t('devices.transfer.noDirectory') }}</span>
       <QButton :disabled="busy" @click="chooseDirectory">{{ t('devices.transfer.chooseDirectory') }}</QButton>
     </div>
     <label class="receive-toggle"><input type="checkbox" :checked="receive?.useDefaultDirectory || false" :disabled="busy || !receive" @change="change({ useDefaultDirectory: ($event.target as HTMLInputElement).checked })" />{{ t('devices.transfer.useDefaultDirectory') }}</label>

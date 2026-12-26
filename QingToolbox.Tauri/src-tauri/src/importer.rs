@@ -717,6 +717,12 @@ fn inspect_archive(path: &Path) -> Result<ArchivePlan, ImportError> {
             message: "模块 manifest 的 id 无效。".to_string(),
         })?
         .to_string();
+    if module_id.eq_ignore_ascii_case("qing.liveactivity") {
+        return Err(ImportError {
+            code: "manifestInvalid",
+            message: "灵动岛已内置，请从侧栏打开。".to_string(),
+        });
+    }
     Ok(ArchivePlan {
         module_id,
         manifest,

@@ -80,6 +80,15 @@
         ]
       }
     },
+    "hostCapabilities": {
+      "description": "Explicitly requested and host-enforced services. Omission grants none; unlike advisory process permissions.",
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "enum": ["fileDialog.openFiles", "fileDialog.openDirectory", "fileDialog.saveFile", "notification.show", "dialog.show"]
+      }
+    },
     "operations": {
       "type": "array",
       "maxItems": 64,

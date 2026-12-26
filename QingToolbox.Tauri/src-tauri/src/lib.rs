@@ -20,19 +20,105 @@ use tauri::{
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 mod device_diagnostics;
+#[cfg(windows)]
+mod badge_drop;
+
+#[derive(Default)]
+struct BuiltinIsland {
+    theme: Mutex<Option<Value>>,
+    instance: Mutex<Option<qing_island::Island>>,
+    stopping: AtomicBool,
+}
+
+impl BuiltinIsland {
+    fn access(&self, app: &tauri::AppHandle, request: Option<(String, Value)>) -> Result<Value, String> {
+        let path = paths::module_data_directory("qing.liveactivity")
+            .map_err(|_| "无法读取灵动岛配置目录")?
+            .join("settings.json");
+        let mut instance = self.instance.lock().map_err(|_| "灵动岛不可用")?;
+        if self.stopping.load(Ordering::Acquire) {
+            return Err("工具箱正在退出".into());
+        }
+        if let Some((method, payload)) = &request {
+            if method == "syncBorderTheme" {
+                *self.theme.lock().map_err(|_| "主题不可用")? = Some(payload.clone());
+                if instance.is_none() { return Ok(Value::Null); }
+            }
+        }
+        if request.is_none() && (instance.is_some() || !qing_island::Island::enabled(&path)) {
+            return Ok(Value::Null);
+        }
+        let island = instance.get_or_insert_with(|| {
+            let source = app.clone();
+            let target = app.clone();
+            let logs = app.state::<HostState>().module_logs.clone();
+            let runtime = qing_island::Island::start(
+                path, app.state::<HostState>().module_activity.clone(),
+                Box::new(move || source.state::<HostState>().devices.island_values()),
+                Box::new(move |warning, code, summary| {
+                    use module_diagnostics::Level;
+                    logs.record(if warning { Level::Warning } else { Level::Information },
+                        "qing.liveactivity", None, "Codex", Some(code), summary);
+                }),
+                Box::new(move || {
+                    let handle = target.clone();
+                    let _ = target.run_on_main_thread(move || {
+                        show_main_window(&handle);
+                        let _ = handle.emit_to("main", "island-open-devices", ());
+                    });
+                }),
+            );
+            if let Some(theme) = self.theme.lock().ok().and_then(|v| v.clone()) {
+                let _ = runtime.invoke("syncBorderTheme", &theme);
+            }
+            runtime
+        });
+        match request {
+            Some((method, payload)) => island.invoke(&method, &payload),
+            None => Ok(Value::Null),
+        }
+    }
+
+    fn shutdown(&self) {
+        self.stopping.store(true, Ordering::Release);
+        self.instance.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+#[tauri::command]
+async fn island_command(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    method: String,
+    payload: Value,
+) -> Result<Value, String> {
+    ensure_main_window(&window).map_err(|_| "仅主窗口可管理灵动岛")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<BuiltinIsland>().access(&app, Some((method, payload)))
+    }).await.map_err(|_| "灵动岛任务中断")?
+}
+mod device_commands;
+mod device_recovery;
 mod device_pairing;
 mod device_transfer;
 mod devices;
+mod external_links;
 mod fonts;
+mod floating_transition;
 mod host_update;
+mod companion;
 mod importer;
 mod info_popup;
+mod notification_rules;
 mod launcher_keyboard;
 mod launcher_outside_click;
 mod launcher_overlay;
 mod module_api;
 mod module_diagnostics;
+mod module_files;
+mod module_popups;
 mod module_repository;
+mod module_services;
 mod module_updates;
 mod modules;
 mod paths;
@@ -88,9 +174,11 @@ pub struct HostState {
     screenpin_windows: Mutex<std::collections::BTreeMap<String, ScreenPinWindowRecord>>,
     session_logs: Mutex<Vec<SessionLogEntry>>,
     module_logs: Arc<module_diagnostics::Diagnostics>,
+    module_file_dialogs: module_files::DialogGate,
+    module_popups: module_popups::Popups,
     close_prompt_active: AtomicBool,
     floating_badge_move_generation: AtomicU64,
-    info_popup_move_generation: AtomicU64,
+    floating_presentation: floating_transition::Presentation,
     info_popup_layout_gate: Mutex<()>,
     info_popup_preview_sequence: AtomicU64,
     info_popup: Mutex<InfoPopupQueue>,
@@ -147,12 +235,14 @@ impl HostState {
             screenpin_windows: Mutex::new(std::collections::BTreeMap::new()),
             session_logs: Mutex::new(Vec::new()),
             module_logs,
+            module_file_dialogs: module_files::DialogGate::default(),
+            module_popups: module_popups::Popups::default(),
             close_prompt_active: AtomicBool::new(false),
             floating_badge_move_generation: AtomicU64::new(0),
-            info_popup_move_generation: AtomicU64::new(0),
+            floating_presentation: floating_transition::Presentation::default(),
             info_popup_layout_gate: Mutex::new(()),
             info_popup_preview_sequence: AtomicU64::new(0),
-            info_popup: Mutex::new(InfoPopupQueue::default()),
+            info_popup: Mutex::new(InfoPopupQueue::load()),
             launcher_drop_protection: Mutex::new(launcher_overlay::DropProtection::default()),
             launcher_keyboard: Mutex::new(launcher_keyboard::Recording::default()),
             launcher_outside_click: Mutex::new(None),
@@ -313,11 +403,39 @@ fn get_host_info() -> HostInfo {
 const PROJECT_REPOSITORY_URL: &str = "https://github.com/QingMo-A/QingToolbox";
 
 #[tauri::command]
+fn qing_player(window: WebviewWindow, launch: bool) -> Result<bool, CommandError> {
+    ensure_main_window(&window)?;
+    let Some(exe) = window.app_handle().path().local_data_dir().ok()
+        .map(|dir| dir.join("Programs/QingPlayer/QingPlayer.exe"))
+        .filter(|path| path.is_file()) else { return Ok(false) };
+    if launch {
+        std::process::Command::new(&exe).current_dir(exe.parent().unwrap()).spawn()
+            .map_err(|_| CommandError { code: "playerLaunchFailed", message: "无法启动 Qing Player。".into() })?;
+    }
+    Ok(true)
+}
+
+#[tauri::command]
 fn open_project_repository(window: WebviewWindow) -> Result<(), CommandError> {
     ensure_main_window(&window)?;
     open_project_repository_in_browser().map_err(|_| CommandError {
         code: "repositoryOpenFailed",
         message: "无法在浏览器中打开项目仓库。".to_string(),
+    })
+}
+
+#[tauri::command]
+fn open_external_url(window: WebviewWindow, url: String) -> Result<(), CommandError> {
+    ensure_main_window(&window)?;
+    if external_links::validated_url(&url).is_none() {
+        return Err(CommandError {
+            code: "externalLinkInvalid",
+            message: "仅支持不含登录凭据的 HTTP/HTTPS 链接。".into(),
+        });
+    }
+    external_links::open(&url).map_err(|_| CommandError {
+        code: "externalLinkOpenFailed",
+        message: "无法在系统浏览器中打开链接。".into(),
     })
 }
 
@@ -685,7 +803,9 @@ fn control_main_window(
         MainWindowAction::Close => window.close(),
         MainWindowAction::Drag => window.start_dragging(),
         MainWindowAction::FloatingBadge => {
-            show_floating_badge(window.app_handle());
+            floating_transition::request(window.app_handle(), true).map_err(|message| CommandError {
+                code: "windowUnavailable", message,
+            })?;
             Ok(())
         }
     };
@@ -707,6 +827,29 @@ fn ensure_floating_badge_window(window: &WebviewWindow) -> Result<(), CommandErr
 }
 
 #[tauri::command]
+fn quick_transfer_feedback(window: WebviewWindow, phase: String, index:Option<u8>, total:Option<u8>, percent:Option<u8>) -> Result<(), CommandError> {
+    ensure_main_window(&window)?;
+    if phase=="progress" {
+        if let (Some(i),Some(n))=(index,total){qing_island::file_drop::progress(i,n,percent);}
+        return Ok(())
+    }
+    qing_island::file_drop::feedback(&phase);
+    let app = window.app_handle();
+    if phase == "attention" {
+        show_main_window(app);
+    }
+    if let Some(badge) = app.get_webview_window(FLOATING_BADGE_WINDOW_LABEL) {
+        let visible = badge.is_visible().unwrap_or(false);
+        let status = match phase.as_str() {
+            "sending" | "success" if visible => phase.as_str(),
+            _ => "idle",
+        };
+        let _ = app.emit_to(FLOATING_BADGE_WINDOW_LABEL, "badge:transfer", status);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn show_main_from_floating_badge(window: WebviewWindow) -> Result<(), CommandError> {
     ensure_floating_badge_window(&window)?;
     show_main_window(window.app_handle());
@@ -716,24 +859,41 @@ fn show_main_from_floating_badge(window: WebviewWindow) -> Result<(), CommandErr
 #[tauri::command]
 fn start_floating_badge_drag(window: WebviewWindow) -> Result<(), CommandError> {
     ensure_floating_badge_window(&window)?;
+    #[cfg(windows)]
+    badge_drop::begin_drag();
     window.start_dragging().map_err(|error| CommandError {
         code: "windowUnavailable",
         message: format!("无法拖动悬浮窗：{error}"),
     })
 }
 
+fn badge_extent<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> f64 {
+    app.try_state::<HostState>().and_then(|s| s.settings.lock().ok().map(|v| v.snapshot().floating_badge_size))
+        .unwrap_or(60) as f64 + 8.
+}
+
 #[tauri::command]
 fn prepare_floating_badge_window(window: WebviewWindow) -> Result<(), CommandError> {
     ensure_floating_badge_window(&window)?;
+    let extent = badge_extent(window.app_handle());
     window
         .set_decorations(false)
         .and_then(|_| window.set_shadow(false))
         .and_then(|_| window.set_resizable(false))
-        .and_then(|_| window.set_size(tauri::LogicalSize::new(68.0, 68.0)))
+        .and_then(|_| window.set_size(tauri::LogicalSize::new(extent, extent)))
         .map_err(|error| CommandError {
             code: "windowUnavailable",
             message: format!("无法初始化悬浮窗：{error}"),
-        })
+        })?;
+    window.app_handle().state::<HostState>().floating_presentation.ready.store(true, Ordering::Release);
+    Ok(())
+}
+
+#[tauri::command]
+fn acknowledge_floating_badge_presentation(window: WebviewWindow, generation: u64, animate: bool) -> Result<(), CommandError> {
+    ensure_floating_badge_window(&window)?;
+    window.app_handle().state::<HostState>().floating_presentation.acknowledge(generation, animate);
+    Ok(())
 }
 
 fn persist_floating_badge_position<R: tauri::Runtime>(
@@ -895,6 +1055,7 @@ fn set_font(
         "Settings",
         format!("Selected font {}.", font.display_name),
     );
+    module_popups::refresh_appearance(window.app_handle());
     Ok(snapshot)
 }
 
@@ -929,6 +1090,7 @@ fn import_font(
         "Settings",
         format!("Imported font {}.", imported.display_name),
     );
+    module_popups::refresh_appearance(window.app_handle());
     Ok(snapshot)
 }
 
@@ -978,12 +1140,40 @@ fn update_settings(
             // not happen with the settings lock held: the eval could reach a
             // module that reads its own context, which needs the same lock.
             drop(settings);
+            if previous.floating_badge_size != snapshot.floating_badge_size {
+                if let Some(badge) = window.app_handle().get_webview_window(FLOATING_BADGE_WINDOW_LABEL) {
+                    #[cfg(windows)]
+                    let expanded = badge_drop::expanded();
+                    #[cfg(not(windows))]
+                    let expanded = false;
+                    if !expanded {
+                        let extent = snapshot.floating_badge_size as f64 + 8.;
+                        let _ = badge.set_size(tauri::LogicalSize::new(extent, extent));
+                        if let (Ok(pos), Ok(Some(m))) = (badge.outer_position(), badge.current_monitor()) {
+                            let area = m.work_area();
+                            let edge = (extent * m.scale_factor()).round() as i32;
+                            let x = pos.x.clamp(area.position.x, area.position.x + (area.size.width as i32 - edge).max(0));
+                            let y = pos.y.clamp(area.position.y, area.position.y + (area.size.height as i32 - edge).max(0));
+                            if (x,y) != (pos.x,pos.y) { let _ = badge.set_position(tauri::PhysicalPosition::new(x,y)); }
+                        }
+                    }
+                }
+            }
             if changed {
                 let (preset, theme) = settings::module_appearance(
                     &snapshot.appearance_preset_id,
                     &snapshot.theme_mode,
                 );
                 web::refresh_module_appearance(window.app_handle(), preset, theme);
+                module_popups::refresh_appearance(window.app_handle());
+            }
+            // Cards on screen follow a new corner or timing right away.
+            if snapshot.info_popup_corner != previous.info_popup_corner
+                || snapshot.info_popup_animation != previous.info_popup_animation
+                || snapshot.info_popup_duration_ms != previous.info_popup_duration_ms
+                || snapshot.info_popup_dismiss_seconds != previous.info_popup_dismiss_seconds
+            {
+                present_info_popup(window.app_handle().clone());
             }
             Ok(snapshot)
         }
@@ -1712,6 +1902,7 @@ fn start_repository_download(
                 (false, None) => "安装未完成",
             };
             let item = device_pairing::ForwardedNotification {
+                source_device: None,
                 id: format!("module-download-{job}"),
                 device_name: "QingToolbox".to_string(),
                 app_name: if english { "Modules" } else { "模块" }.to_string(),
@@ -2028,6 +2219,9 @@ struct ModuleWindowContext {
     version: String,
     icon_data_url: Option<String>,
     protocol_version: u16,
+    api_version: u32,
+    host_capabilities: Vec<module_api::HostCapability>,
+    host_api_capabilities: Vec<module_api::HostCapability>,
     /// The palette and light/dark pair the shell is using. A module window is
     /// told these rather than reading them, so following the shell costs a
     /// module no code at all.
@@ -2427,6 +2621,7 @@ fn invoke_module(
     payload: Value,
 ) -> Result<Value, CommandError> {
     ensure_main_window(&window)?;
+    let mut dispatched = false;
     let result = (|| {
         if !valid_module_id(&module_id) {
             return Err(CommandError {
@@ -2472,6 +2667,7 @@ fn invoke_module(
             code: "stateUnavailable",
             message: "模块运行状态不可用。".to_string(),
         })?;
+        dispatched = true;
         let result = runtime
             .invoke(&module_id, &record, &method, payload)
             .map_err(CommandError::from);
@@ -2485,7 +2681,10 @@ fn invoke_module(
         }
         result
     })();
-    log_module_failure(&state, &module_id, &format!("host/invoke/{method}"), result)
+    // The runtime already records failures after dispatch. Keep host validation failures.
+    if dispatched { result } else {
+        log_module_failure(&state, &module_id, &format!("host/invoke/{method}"), result)
+    }
 }
 
 /// Invoke an operation from a module-owned Web window. The module id is
@@ -2588,7 +2787,7 @@ fn get_module_window_context(
         code: "moduleWindowUnauthorized",
         message: "只有模块窗口可以读取模块上下文。".to_string(),
     })?;
-    let (name, version, icon_data_url, operations) = state
+    let (name, version, icon_data_url, operations, host_capabilities) = state
         .module_index
         .lock()
         .map_err(|_| CommandError {
@@ -2602,6 +2801,7 @@ fn get_module_window_context(
                 record.version.clone(),
                 record.icon_data_url.clone(),
                 record.operations.iter().cloned().collect(),
+                record.host_capabilities.iter().copied().collect(),
             )
         })
         .ok_or_else(|| CommandError {
@@ -2624,10 +2824,92 @@ fn get_module_window_context(
         version,
         icon_data_url,
         protocol_version: protocol::PROTOCOL_VERSION,
+        api_version: module_api::API_VERSION,
+        host_capabilities,
+        host_api_capabilities: module_api::HOST_CAPABILITIES.to_vec(),
         appearance_preset,
         theme,
         operations,
     })
+}
+
+/// A single manifest-gated dialog API for every module's Web window.
+#[tauri::command]
+async fn module_file_dialog(
+    window: WebviewWindow,
+    request: Value,
+) -> Result<Option<module_files::Selection>, CommandError> {
+    let result = module_files::select(&window, request).await;
+    if let Some(id) = module_id_for_window(&window) {
+        log_module_failure(
+            &window.app_handle().state::<HostState>(),
+            &id,
+            "host/fileDialog",
+            result,
+        )
+    } else {
+        result
+    }
+}
+
+#[tauri::command]
+fn module_show_notification(
+    window: WebviewWindow,
+    request: Value,
+) -> Result<module_popups::NotificationReceipt, CommandError> {
+    let result = module_popups::notify(&window, request);
+    if let Some(id) = module_id_for_window(&window) {
+        log_module_failure(
+            &window.app_handle().state::<HostState>(),
+            &id,
+            "host/notification",
+            result,
+        )
+    } else {
+        result
+    }
+}
+
+#[tauri::command]
+async fn module_show_dialog(
+    window: WebviewWindow,
+    request: Value,
+) -> Result<Option<module_popups::DialogResult>, CommandError> {
+    let result = module_popups::show_dialog(&window, request).await;
+    if let Some(id) = module_id_for_window(&window) {
+        log_module_failure(
+            &window.app_handle().state::<HostState>(),
+            &id,
+            "host/dialog",
+            result,
+        )
+    } else {
+        result
+    }
+}
+
+#[tauri::command]
+fn get_module_dialog(window: WebviewWindow) -> Result<Value, CommandError> {
+    module_popups::snapshot(&window)
+}
+
+#[tauri::command]
+fn present_module_dialog(window: WebviewWindow) -> Result<(), CommandError> {
+    module_popups::present(&window)
+}
+
+#[tauri::command]
+fn complete_module_dialog(
+    window: WebviewWindow,
+    id: String,
+    result: Value,
+) -> Result<(), CommandError> {
+    module_popups::complete(&window, &id, result)
+}
+
+#[tauri::command]
+fn module_dialog_initialization_failed(window: WebviewWindow) -> Result<(), CommandError> {
+    module_popups::initialization_failed(&window)
 }
 
 /// Hide only the module window that issued the request. This is intentionally
@@ -3664,36 +3946,21 @@ fn ensure_info_popup_window(window: &WebviewWindow) -> Result<(), CommandError> 
 }
 
 #[tauri::command]
-fn get_info_popup_item(
+fn get_info_popup_state(
     window: WebviewWindow,
     state: State<'_, HostState>,
-) -> Result<Option<device_pairing::ForwardedNotification>, CommandError> {
+) -> Result<Option<info_popup::Snapshot>, CommandError> {
     ensure_info_popup_window(&window)?;
-    Ok(state
-        .info_popup
-        .lock()
-        .map_err(|_| CommandError {
-            code: "stateUnavailable",
-            message: "信息弹窗状态不可用。".to_string(),
-        })?
-        .item(window.label()))
+    Ok(info_popup::snapshot(&state))
 }
 
 #[tauri::command]
-fn get_info_popup_dismiss_seconds(
+fn get_info_popup_appearance(
     window: WebviewWindow,
     state: State<'_, HostState>,
-) -> Result<u32, CommandError> {
+) -> Result<Value, CommandError> {
     ensure_info_popup_window(&window)?;
-    Ok(state
-        .settings
-        .lock()
-        .map_err(|_| CommandError {
-            code: "stateUnavailable",
-            message: "信息弹窗设置不可用。".to_string(),
-        })?
-        .snapshot()
-        .info_popup_dismiss_seconds)
+    module_popups::appearance(&state)
 }
 
 #[tauri::command]
@@ -3723,6 +3990,7 @@ fn show_info_popup_preview(
         .language
         == "en-US";
     let item = device_pairing::ForwardedNotification {
+        source_device: None,
         id: format!(
             "preview-{}",
             state
@@ -3759,46 +4027,54 @@ fn show_info_popup_preview(
 }
 
 #[tauri::command]
-fn dismiss_info_popup_item(
-    window: WebviewWindow,
-    state: State<'_, HostState>,
-    id: String,
-) -> Result<(), CommandError> {
+fn dismiss_info_popup_item(window: WebviewWindow, id: String) -> Result<(), CommandError> {
     ensure_info_popup_window(&window)?;
-    let started = state
-        .info_popup
-        .lock()
-        .map_err(|_| CommandError {
-            code: "stateUnavailable",
-            message: "信息弹窗状态不可用。".to_string(),
-        })?
-        .begin_dismiss(window.label(), &id);
-    if started {
-        info_popup::dismiss(window, id);
-    }
+    info_popup::dismiss(window.app_handle(), &id);
     Ok(())
 }
 
 #[tauri::command]
-fn set_info_popup_hover(
+fn set_info_popup_hit_region(
     window: WebviewWindow,
     state: State<'_, HostState>,
-    id: String,
-    hovered: bool,
+    rects: Vec<info_popup::HitRect>,
+    capture: bool,
 ) -> Result<(), CommandError> {
     ensure_info_popup_window(&window)?;
-    let changed = state
+    let accepted = state
         .info_popup
         .lock()
         .map_err(|_| CommandError {
             code: "stateUnavailable",
             message: "信息弹窗状态不可用。".to_string(),
         })?
-        .set_hovered(window.label(), &id, hovered);
-    if changed {
-        info_popup::refresh_z_order(window.app_handle());
+        .set_hit_region(rects, capture);
+    if accepted {
+        Ok(())
+    } else {
+        Err(CommandError {
+            code: "infoPopupInvalid",
+            message: "信息弹窗区域无效。".to_string(),
+        })
     }
-    Ok(())
+}
+
+#[tauri::command]
+fn copy_info_popup_text(
+    window: WebviewWindow,
+    state: State<'_, HostState>,
+    id: String,
+    text: String,
+) -> Result<(), CommandError> {
+    ensure_info_popup_window(&window)?;
+    if info_popup::copy(&state, &id, &text) {
+        Ok(())
+    } else {
+        Err(CommandError {
+            code: "infoPopupCopyFailed",
+            message: "未能复制消息内容。".to_string(),
+        })
+    }
 }
 
 fn start_info_popup_pump(app: tauri::AppHandle) {
@@ -3854,6 +4130,7 @@ fn receive_outcome_popup(
         });
     }
     device_pairing::ForwardedNotification {
+        source_device: None,
         id: format!("receive-{}", result.id),
         device_name: result.peer_name,
         app_name: if english {
@@ -3983,6 +4260,67 @@ fn request_device_pairing(
             message,
         })?;
     Ok(state.devices.snapshot())
+}
+
+#[tauri::command]
+fn desktop_decision(window: WebviewWindow, session: String, mode: String) -> Result<(), String> {
+    ensure_main_window(&window).map_err(|_| "仅主窗口可操作")?;
+    device_pairing::desktop::decide(&session,&mode)
+}
+
+#[tauri::command]
+fn remote_pair_input(window: WebviewWindow, session: String, code: String) -> Result<(), CommandError> {
+    ensure_main_window(&window)?;
+    device_pairing::remote::input(&session, code).map_err(|message|CommandError{code:"remoteFailed",message})
+}
+
+#[tauri::command]
+fn adb_console_catalog(window: WebviewWindow) -> Result<serde_json::Value, CommandError> {
+    ensure_main_window(&window)?;
+    Ok(device_pairing::remote::console::catalog())
+}
+
+#[tauri::command]
+async fn adb_console_run(window: WebviewWindow, session: String, line: String) -> Result<String, CommandError> {
+    ensure_main_window(&window)?;
+    let error = |message| CommandError { code: "adbConsoleFailed", message };
+    tauri::async_runtime::spawn_blocking(move || device_pairing::remote::console::submit(session, line))
+        .await.map_err(|join| error(join.to_string()))?.map_err(error)
+}
+
+#[tauri::command]
+async fn start_android_remote(app: tauri::AppHandle, window: WebviewWindow, peer_id: String, quality: String, progress: tauri::ipc::Channel<serde_json::Value>) -> Result<(), CommandError> {
+    ensure_main_window(&window)?;
+    let error = |message| CommandError { code: "remoteFailed", message };
+    tauri::async_runtime::spawn_blocking(move || {
+        let setup = device_pairing::remote::Setup::new(progress)?;
+        app.state::<HostState>().devices.remote_control(&peer_id, &quality, &setup)
+    })
+        .await.map_err(|join| error(join.to_string()))?.map_err(error)
+}
+
+#[tauri::command]
+async fn query_paired_device_command(
+    app: tauri::AppHandle, window: WebviewWindow, peer_id: String, request: device_commands::Request,
+) -> Result<device_commands::Response, CommandError> {
+    ensure_main_window(&window)?;
+    let error = |message| CommandError { code: "deviceCommandFailed", message };
+    tauri::async_runtime::spawn_blocking(move || app.state::<HostState>().devices.query_command(&peer_id, &request))
+        .await.map_err(|join| error(join.to_string()))?.map_err(error)
+}
+
+#[tauri::command]
+fn device_command_consent(window: WebviewWindow, enabled: Option<bool>) -> Result<bool, CommandError> {
+    ensure_main_window(&window)?;
+    let error = |message| CommandError { code: "deviceCommandConsentFailed", message };
+    let profile = paths::user_data_root().ok_or_else(|| error("设备数据目录不可用。".into()))?;
+    let path = device_commands::consent_path(&profile);
+    if let Some(value) = enabled { device_commands::set_enabled(&path, value).map_err(error)?; }
+    Ok(device_commands::enabled(&path))
+}
+
+pub fn device_command_cli(args: &[String]) -> Result<serde_json::Value, String> {
+    devices::command_cli(args)
 }
 
 #[tauri::command]
@@ -4196,6 +4534,24 @@ fn decide_device_action(
 }
 
 #[tauri::command]
+fn set_clipboard_relay(window: WebviewWindow, state: State<'_, HostState>, peer_id: String, enabled: bool)
+    -> Result<devices::DeviceSnapshot, CommandError> {
+    ensure_main_window(&window)?;
+    state.devices.set_clipboard(&peer_id,enabled)
+        .map_err(|message| CommandError {code:"clipboardConsentFailed",message})?;
+    Ok(state.devices.snapshot())
+}
+
+#[tauri::command]
+fn set_auto_desktop(window: WebviewWindow, state: State<'_, HostState>, peer_id: String, enabled: bool)
+    -> Result<devices::DeviceSnapshot, CommandError> {
+    ensure_main_window(&window)?;
+    state.devices.set_auto_desktop(&peer_id,enabled)
+        .map_err(|message| CommandError {code:"desktopConsentFailed",message})?;
+    Ok(state.devices.snapshot())
+}
+
+#[tauri::command]
 fn set_device_remark(
     window: WebviewWindow,
     state: State<'_, HostState>,
@@ -4274,6 +4630,18 @@ pub fn run() {
     }
     builder
         .on_window_event(|window, event| {
+            if matches!(
+                event,
+                WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+            ) {
+                if let Some(id) = module_id_from_window_label(window.label()) {
+                    window
+                        .app_handle()
+                        .state::<HostState>()
+                        .module_popups
+                        .cancel_owner(&id);
+                }
+            }
             if module_id_from_window_label(window.label()).as_deref()
                 == Some(launcher_overlay::MODULE_ID)
             {
@@ -4304,7 +4672,9 @@ pub fn run() {
             serve_font_asset(context.app_handle(), request)
         })
         .manage(HostState::new())
+        .manage(BuiltinIsland::default())
         .invoke_handler(tauri::generate_handler![
+            island_command,
             get_host_info,
             get_official_modules,
             get_module_repository_download,
@@ -4314,20 +4684,29 @@ pub fn run() {
             set_module_update_check,
             download_official_module,
             get_devices_snapshot,
-            get_info_popup_item,
-            get_info_popup_dismiss_seconds,
+            get_info_popup_state,
+            get_info_popup_appearance,
             show_info_popup_preview,
             dismiss_info_popup_item,
-            set_info_popup_hover,
+            set_info_popup_hit_region,
+            copy_info_popup_text,
+            info_popup::filter_popup,
+            info_popup::notification_rules,
             set_devices_discovery_enabled,
             request_device_pairing,
             decide_device_pairing,
             decide_device_action,
             acknowledge_device_notice,
             set_device_remark,
+            set_auto_desktop,
+            set_clipboard_relay,
             set_device_relationship,
             revoke_device_pairing,
             open_project_repository,
+            qing_player,
+            companion::companion_status,
+            companion::companion_action,
+            open_external_url,
             get_host_update_snapshot,
             check_host_update,
             download_host_update,
@@ -4352,8 +4731,10 @@ pub fn run() {
             hide_to_tray,
             control_main_window,
             show_main_from_floating_badge,
+            quick_transfer_feedback,
             start_floating_badge_drag,
             prepare_floating_badge_window,
+            acknowledge_floating_badge_presentation,
             start_module,
             set_module_active,
             open_module,
@@ -4361,6 +4742,13 @@ pub fn run() {
             invoke_module,
             invoke_module_window,
             get_module_window_context,
+            module_file_dialog,
+            module_show_notification,
+            module_show_dialog,
+            get_module_dialog,
+            present_module_dialog,
+            complete_module_dialog,
+            module_dialog_initialization_failed,
             hide_module_window,
             set_module_hotkey,
             set_launcher_hotkey_recording,
@@ -4371,6 +4759,13 @@ pub fn run() {
             get_module_runtime,
             get_all_module_runtime,
             get_device_transfer_target,
+            query_paired_device_command,
+            start_android_remote,
+            adb_console_catalog,
+            adb_console_run,
+            desktop_decision,
+            remote_pair_input,
+            device_command_consent,
             get_device_transfer_state,
             invoke_device_transfer,
             update_device_receive_preferences
@@ -4380,7 +4775,22 @@ pub fn run() {
                 return Ok(());
             }
             configure_update_handoff(app.handle());
+            let devices=app.handle().clone();
+            let sender=app.handle().clone();
+            qing_island::file_drop::bind(
+                || unsafe {badge_drop::shell_drag()},
+                move || devices.state::<HostState>().devices.badge_targets(),
+                move |device,paths|badge_drop::dispatch(sender.clone(),device,paths)
+            );
+            let _ = device_pairing::desktop::APP.set(app.handle().clone());
+            let host = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = host.state::<BuiltinIsland>().access(&host, None);
+            });
             app.state::<HostState>().devices.restore_enabled();
+            if let Some(hwnd) = app.get_webview_window("main").and_then(|w| w.hwnd().ok()) {
+                app.state::<HostState>().devices.watch_clipboard(hwnd.0 as usize);
+            }
             let state = app.state::<HostState>();
             state
                 .device_transfer
@@ -4438,6 +4848,8 @@ pub fn run() {
                 if let Some(badge) = app.get_webview_window(FLOATING_BADGE_WINDOW_LABEL) {
                     apply_floating_badge_position(app.handle(), &badge);
                     install_floating_badge_close_behavior(&badge);
+                    #[cfg(windows)]
+                    badge_drop::install(&badge);
                 }
                 apply_saved_window_defaults(app.handle(), &window);
                 apply_startup_presentation(app.handle(), &window);
@@ -4455,6 +4867,7 @@ pub fn run() {
                 app.state::<HostState>()
                     .update_workers_stopping
                     .store(true, Ordering::Relaxed);
+                app.state::<BuiltinIsland>().shutdown();
                 stop_all_modules(app);
                 app.state::<HostState>().device_transfer.shutdown();
                 app.state::<HostState>().devices.stop();
@@ -4800,24 +5213,17 @@ fn shutdown_for_update<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 }
 
 fn show_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    if let Some(badge) = app.get_webview_window(FLOATING_BADGE_WINDOW_LABEL) {
-        let _ = badge.hide();
-    }
+    floating_transition::cancel(app);
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
+        if window.show().is_err() { return; }
         let _ = window.unminimize();
         let _ = window.set_focus();
+        if let Some(badge) = app.get_webview_window(FLOATING_BADGE_WINDOW_LABEL) { let _ = badge.hide(); }
     }
 }
 
 fn show_floating_badge<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
-    if let Some(badge) = app.get_webview_window(FLOATING_BADGE_WINDOW_LABEL) {
-        let _ = badge.show();
-        let _ = badge.unminimize();
-    }
+    let _ = floating_transition::request(app, true);
 }
 
 fn toggle_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
@@ -4982,7 +5388,7 @@ fn apply_startup_presentation<R: tauri::Runtime>(
             let _ = window.minimize();
         }
         "tray" => {
-            show_floating_badge(app);
+            let _ = floating_transition::request(app, false);
         }
         _ => show_main_window(app),
     }
@@ -5025,7 +5431,7 @@ fn apply_floating_badge_position<R: tauri::Runtime>(
     } else if let Ok(Some(monitor)) = badge.primary_monitor() {
         let monitor_position = monitor.position();
         let monitor_size = monitor.size();
-        let badge_size = (68.0 * monitor.scale_factor()).round() as i32;
+        let badge_size = (badge_extent(app) * monitor.scale_factor()).round() as i32;
         let margin = (16.0 * monitor.scale_factor()).round() as i32;
         let left = monitor_position.x + monitor_size.width as i32 - badge_size - margin;
         let top = monitor_position.y + margin;
@@ -5037,6 +5443,10 @@ fn install_floating_badge_close_behavior(window: &WebviewWindow) {
     let app = window.app_handle().clone();
     let badge = window.clone();
     window.on_window_event(move |event| match event {
+        #[cfg(windows)]
+        WindowEvent::DragDrop(drag) => badge_drop::event(&badge, drag),
+        #[cfg(windows)]
+        WindowEvent::Moved(_) if badge_drop::expanded() => {},
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             show_main_window(&app);
@@ -5058,6 +5468,8 @@ fn install_floating_badge_close_behavior(window: &WebviewWindow) {
                     let Some(state) = app_for_save.try_state::<HostState>() else {
                         return;
                     };
+                    #[cfg(windows)]
+                    if badge_drop::expanded() { return; }
                     if state.floating_badge_move_generation.load(Ordering::Acquire) == generation {
                         let _ = persist_floating_badge_position(&app_for_save, &badge_for_save);
                     }
@@ -5236,6 +5648,18 @@ mod tests {
     }
 
     #[test]
+    fn generic_module_capability_does_not_grant_raw_dialog_plugin_access() {
+        let module: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/module.json")).unwrap();
+        assert_eq!(module["permissions"], serde_json::json!(["core:default"]));
+        assert!(module.get("remote").is_none());
+        assert_eq!(
+            module["windows"],
+            serde_json::json!(["module-*", "screenpin-*"])
+        );
+    }
+
+    #[test]
     fn floating_badge_label_is_not_a_main_or_module_window() {
         assert_ne!(super::FLOATING_BADGE_WINDOW_LABEL, "main");
         assert!(module_id_from_window_label(super::FLOATING_BADGE_WINDOW_LABEL).is_none());
@@ -5245,6 +5669,7 @@ mod tests {
     fn preview_popup_uses_the_same_bounded_queue_as_device_messages() {
         let mut queue = InfoPopupQueue::default();
         let make = |id: &str| crate::device_pairing::ForwardedNotification {
+            source_device: None,
             id: id.to_string(),
             device_name: "QingToolbox".to_string(),
             app_name: "预览".to_string(),

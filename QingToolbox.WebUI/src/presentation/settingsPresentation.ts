@@ -12,13 +12,13 @@ export interface SettingsSectionDefinition {
   id: SettingsSection
   titleKey: TranslationKey
   descriptionKey: TranslationKey
-  icon: 'settings' | 'close' | 'running' | 'statusInfo'
+  icon: 'settings' | 'window' | 'power' | 'statusInfo'
 }
 
 export const settingsSections: readonly SettingsSectionDefinition[] = [
   { id: 'general', titleKey: 'settings.section.general', descriptionKey: 'settings.section.generalDescription', icon: 'settings' },
-  { id: 'window', titleKey: 'settings.section.window', descriptionKey: 'settings.section.windowDescription', icon: 'close' },
-  { id: 'startup', titleKey: 'settings.section.startup', descriptionKey: 'settings.section.startupDescription', icon: 'running' },
+  { id: 'window', titleKey: 'settings.section.window', descriptionKey: 'settings.section.windowDescription', icon: 'window' },
+  { id: 'startup', titleKey: 'settings.section.startup', descriptionKey: 'settings.section.startupDescription', icon: 'power' },
   { id: 'about', titleKey: 'settings.section.about', descriptionKey: 'settings.section.aboutDescription', icon: 'statusInfo' },
 ]
 

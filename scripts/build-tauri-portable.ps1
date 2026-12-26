@@ -174,6 +174,20 @@ if (Test-Path -LiteralPath $resolvedStage) {
 }
 New-Item -ItemType Directory -Force -Path $resolvedStage | Out-Null
 Copy-Item -LiteralPath $builtExe -Destination $outputExe -Force
+$deviceCli = Join-Path $releaseRoot 'qing-device.exe'
+if (-not (Test-Path -LiteralPath $deviceCli -PathType Leaf)) { throw "Device command CLI was not built: $deviceCli" }
+Copy-Item -LiteralPath $deviceCli -Destination $stageRoot -Force
+# Pin the upstream Windows distribution, including its license and matching server.
+$engineArchive = Join-Path $artifactsDirectory 'scrcpy-win64-v5.1.zip'
+if (-not (Test-Path -LiteralPath $engineArchive)) {
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/Genymobile/scrcpy/releases/download/v5.1/scrcpy-win64-v5.1.zip' -OutFile $engineArchive
+}
+if ((Get-FileHash -LiteralPath $engineArchive -Algorithm SHA256).Hash -ne 'c605b06a5875f54dcceecc499dcee0eca0e3102ecfacf738660c12dbcbdc78d4') {
+    throw 'Invalid scrcpy release archive. Remove the cached archive and rebuild.'
+}
+Expand-Archive -LiteralPath $engineArchive -DestinationPath $stageRoot
+Rename-Item -LiteralPath (Join-Path $stageRoot 'scrcpy-win64-v5.1') -NewName 'remote-engine'
+& (Join-Path $PSScriptRoot 'remote-ime/build.ps1') -Engine (Join-Path $stageRoot 'remote-engine')
 Copy-Item -LiteralPath (Join-Path $appRoot 'THIRD_PARTY_NOTICES.md') -Destination $stageRoot -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $stageRoot -Force
 

@@ -1,0 +1,120 @@
+diff --git a/app/src/input_manager.c b/app/src/input_manager.c
+--- a/app/src/input_manager.c
++++ b/app/src/input_manager.c
+@@ -365,6 +365,27 @@ sc_input_manager_process_text_input(struct sc_input_manager *im,
+         return;
+     }
+ 
++    // QingToolbox: SDL sends TEXT_INPUT only for committed IME results.
++    // Keep pre-edit and the Windows clipboard out of this path.
++    if (!im->controller || SDL_GetKeyboardFocus() != im->screen->window
++            || !event->text || !event->text[0]) {
++        return;
++    }
++    if (qt_direct_text(event->text)) return;
++    if (event->text[1] || (unsigned char) event->text[0] >= 0x80) {
++        if (strlen(event->text) > SC_CONTROL_MSG_CLIPBOARD_TEXT_MAX_LENGTH) {
++            return;
++        }
++        struct sc_control_msg msg = {0};
++        msg.type = SC_CONTROL_MSG_TYPE_SET_CLIPBOARD;
++        msg.set_clipboard.sequence = SC_SEQUENCE_INVALID;
++        msg.set_clipboard.text = strdup(event->text);
++        msg.set_clipboard.paste = true;
++        msg.set_clipboard.ime = true;
++        if (msg.set_clipboard.text && !sc_controller_push_msg(im->controller, &msg)) {
++            free(msg.set_clipboard.text);
++        }
++        return;
++    }
++
+     struct sc_text_event evt = {
+         .text = event->text,
+     };
+@@ -681,6 +702,10 @@
+ 
+     uint64_t ack_to_wait = SC_SEQUENCE_INVALID;
+     bool is_ctrl_v = ctrl && !shift && sdl_keycode == SDLK_V && down && !repeat;
++    if (is_ctrl_v && qt_direct_paste()) return;
++    if (!im->clipboard_autosync && ctrl && !shift && sdl_keycode == SDLK_V) {
++        if (is_ctrl_v) set_device_clipboard(im, true, SC_SEQUENCE_INVALID);
++        return;
++    }
+     if (im->clipboard_autosync && is_ctrl_v) {
+         if (im->legacy_paste) {
+             // inject the text as input events
+@@ -853,6 +878,10 @@
+     bool control = im->controller;
+     bool paused = im->screen->paused;
+     bool down = event->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
++    if (down && event->button == SDL_BUTTON_LEFT) {
++        SDL_Rect caret = {(int) event->x, (int) event->y, 1, 20};
++        SDL_SetTextInputArea(im->screen->window, &caret, 0);
++    }
+ 
+     enum sc_mouse_button button = sc_mouse_button_from_sdl(event->button);
+     if (button == SC_MOUSE_BUTTON_UNKNOWN) {
+diff --git a/app/src/control_msg.h b/app/src/control_msg.h
+--- a/app/src/control_msg.h
++++ b/app/src/control_msg.h
+@@ -95,4 +95,5 @@
+             uint64_t sequence;
+             char *text; // owned, to be freed by free()
+             bool paste;
++            bool ime; // client-only; never serialized
+         } set_clipboard;
+diff --git a/app/src/input_manager.c b/app/src/input_manager.c
+--- a/app/src/input_manager.c
++++ b/app/src/input_manager.c
+@@ -199,3 +199,4 @@
+     msg.set_clipboard.sequence = sequence;
+     msg.set_clipboard.text = text_dup;
+     msg.set_clipboard.paste = paste;
++    msg.set_clipboard.ime = false;
+ 
+     if (!sc_controller_push_msg(im->controller, &msg)) {
+diff --git a/app/src/controller.c b/app/src/controller.c
+--- a/app/src/controller.c
++++ b/app/src/controller.c
+@@ -5,3 +5,4 @@
+ #include "util/log.h"
++#include "ime-batch.h"
+ 
+ // Drop droppable events above this limit
+@@ -162,3 +163,4 @@
+     bool error = false;
++    sc_tick next_write = 0;
+ 
+     for (;;) {
+@@ -191,4 +193,27 @@
+             msg = sc_vecdeque_pop(&controller->queue);
+         }
++        if (msg.type == SC_CONTROL_MSG_TYPE_SET_CLIPBOARD) {
++            // WM_CHAR may split a single committed phrase into many SDL events.
++            sc_tick deadline = next_write;
++            if (msg.set_clipboard.ime) {
++                deadline = MAX(deadline, sc_tick_now() + SC_TICK_FROM_MS(32));
++            }
++            while (!controller->stopped && sc_tick_now() < deadline) {
++                sc_cond_timedwait(&controller->msg_cond, &controller->mutex, deadline);
++            }
++            if (controller->stopped) {
++                sc_mutex_unlock(&controller->mutex);
++                sc_control_msg_destroy(&msg);
++                break;
++            }
++            while (msg.set_clipboard.ime && !sc_vecdeque_is_empty(&controller->queue)) {
++                struct sc_control_msg *next = &controller->queue.data[controller->queue.origin];
++                if (!ime_append(&msg, next)) break;
++                sc_control_msg_destroy(sc_vecdeque_popref(&controller->queue));
++            }
++        }
+         sc_mutex_unlock(&controller->mutex);
+ 
+@@ -202,3 +227,6 @@
+         bool ok = process_msg(controller, &msg, &eos);
++        if (msg.type == SC_CONTROL_MSG_TYPE_SET_CLIPBOARD && msg.set_clipboard.paste) {
++            next_write = sc_tick_now() + SC_TICK_FROM_MS(120);
++        }
+         sc_control_msg_destroy(&msg);
+         if (!ok) {

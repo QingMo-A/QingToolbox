@@ -38,8 +38,14 @@ try {
   const pdf = await waitTarget(value => value.url?.includes('/qing.pdf/'))
   await wait(() => evaluate(pdf, 'Boolean(document.querySelector(".pdf-workspace")) && document.querySelector(".runtime")?.textContent === "已就绪"'))
 
-  // Invalid arguments stop before any dialog opens, but only after IPC has
-  // checked the capability. The old host rejects these at the ACL boundary.
+  const context = await invoke(pdf, 'get_module_window_context')
+  assert.deepEqual(context.hostCapabilities, ['fileDialog.openFiles', 'fileDialog.openDirectory', 'fileDialog.saveFile'])
+  for (const kind of ['openFiles', 'openDirectory', 'saveFile']) {
+    const code = await evaluate(pdf, `window.__TAURI_INTERNALS__.invoke('module_file_dialog', {request:{kind:${JSON.stringify(kind)},title:'\u0000'}}).then(() => '', e => e.code)`)
+    assert.equal(code, 'fileDialogInvalid')
+  }
+
+  // Published old PDF packages retain their narrowly scoped compatibility API.
   for (const command of ['plugin:dialog|open', 'plugin:dialog|save']) {
     const result = await evaluate(pdf, `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, { options: 'invalid-test-options' }).then(() => '', e => String(e))`)
     assert.match(result, /invalid args|invalid type/i)

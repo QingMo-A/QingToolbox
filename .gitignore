@@ -1,4 +1,5 @@
 bin/
+!QingToolbox.Tauri/src-tauri/src/bin/
 obj/
 .vs/
 *.user
@@ -40,9 +41,6 @@ coverage/
 /QingToolbox.Tauri/native-pdf/ui-src/dist/
 /QingToolbox.Tauri/src-tauri/resources/modules/qing.pdf/
 
-# Live Activity generated Rust/UI output and staged module resources.
-/QingToolbox.Tauri/src-tauri/resources/modules/qing.liveactivity/
-
 # QingTransfer generated Rust/UI output and staged module resources.
 /QingToolbox.Tauri/native-transfer/target/
 /QingToolbox.Tauri/native-transfer/ui-src/node_modules/
@@ -72,3 +70,7 @@ coverage/
 /QingToolbox.Tauri/native-screenpin/ui-src/node_modules/
 /QingToolbox.Tauri/native-screenpin/ui-src/dist/
 /QingToolbox.Tauri/src-tauri/resources/modules/qing.screenpin/
+
+# Independent module build outputs, never host source or built-in production modules.
+/QingToolbox.Tauri/src-tauri/resources/modules/qing.liveactivity/
+/QingToolbox.Tauri/src-tauri/resources/modules/qing.convert/

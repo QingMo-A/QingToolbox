@@ -24,6 +24,7 @@ if ($ModuleId -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$') {
 
 $buildScripts = @{
     'qing.canary' = 'build-tauri-canary.ps1'
+    'qing.convert' = 'build-tauri-convert.ps1'
     'qing.launcher' = 'build-tauri-launcher.ps1'
     'qing.pdf' = 'build-tauri-pdf.ps1'
     'qing.texttools' = 'build-tauri-texttools.ps1'
@@ -31,6 +32,7 @@ $buildScripts = @{
     'qing.powerguard' = 'build-tauri-powerguard.ps1'
     'qing.screenpin' = 'build-tauri-screenpin.ps1'
     'qing.liveactivity' = 'build-tauri-liveactivity.ps1'
+    'qing.passwordnotes' = 'build-tauri-passwordnotes.ps1'
 }
 if (-not $SkipBuild) {
     $scriptName = $buildScripts[$ModuleId]

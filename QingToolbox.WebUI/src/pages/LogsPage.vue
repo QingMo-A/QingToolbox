@@ -72,8 +72,8 @@ watch(() => app.bridge, bridge => {
   <QPage class="logs-page">
     <div class="logs-workspace">
       <header class="wpf-page-header logs-header">
-        <div><h1>{{t('logs.title')}}</h1><p>{{t('logs.subtitle')}}</p><small v-if="refreshed">{{t('logs.lastRefreshed',{time:refreshed})}}</small></div>
-        <QButton :disabled="app.bridge !== 'Connected' || logs.status === 'loading'" @click="refresh"><QIcon name="refresh" /> {{ t(logs.status === 'loading'?'logs.refreshing':'logs.refresh') }}</QButton>
+        <div><h1>{{t('logs.title')}}<span v-if="app.bridge === 'Connected' && hasSnapshot" class="logs-live" :title="refreshed ? t('logs.lastRefreshed',{time:refreshed}) : undefined"><i aria-hidden="true" />{{ t('logs.live') }}</span></h1><p>{{t('logs.subtitle')}}</p></div>
+        <QButton class="is-icon" :title="t('logs.refresh')" :disabled="app.bridge !== 'Connected' || logs.status === 'loading'" @click="refresh"><QIcon name="refresh" /><span class="sr-only">{{ t(logs.status === 'loading'?'logs.refreshing':'logs.refresh') }}</span></QButton>
       </header>
 
       <div v-if="snapshotNotice" class="logs-snapshot-notice" role="status"><QIcon :name="logs.status === 'error' ? 'statusWarning' : 'statusInfo'" /><span>{{snapshotNotice}}</span><QButton v-if="logs.status === 'error' && app.bridge === 'Connected'" @click="refresh">{{t('logs.retry')}}</QButton></div>
@@ -83,12 +83,11 @@ watch(() => app.bridge, bridge => {
       <section v-else-if="!hasSnapshot && logs.status === 'error'" class="q-empty logs-state"><div class="q-empty-icon"><QIcon name="statusDanger" :size="28" /></div><h3>{{t('logs.unavailable')}}</h3><p>{{t('logs.unavailableHint')}}</p><QButton @click="refresh"><QIcon name="refresh" /> {{t('logs.retry')}}</QButton></section>
 
       <template v-else-if="hasSnapshot">
-        <section class="logs-severity-overview" :aria-label="t('logs.severityOverview')">
-          <button v-for="level in levels" :key="level" type="button" :class="`is-${level.toLocaleLowerCase()}`" :aria-pressed="levelFilter === level" @click="levelFilter = level"><span>{{ levelLabel(level) }}</span><strong>{{ counts[level] }}</strong></button>
-        </section>
-
         <section class="logs-tools" :aria-label="t('logs.filters')">
-          <label class="logs-search"><span>{{t('logs.search')}}</span><div><QIcon name="search" /><input v-model="searchQuery" type="search" :aria-label="t('logs.search')" :placeholder="t('logs.searchPlaceholder')" /></div></label><label class="logs-level-filter"><span>{{t('logs.severity')}}</span><select v-model="levelFilter" :aria-label="t('logs.severity')"><option v-for="level in levels" :key="level" :value="level">{{levelLabel(level)}}</option></select></label>
+          <label class="logs-search"><span class="sr-only">{{t('logs.search')}}</span><div><QIcon name="search" /><input v-model="searchQuery" type="search" :aria-label="t('logs.search')" :placeholder="t('logs.searchPlaceholder')" /></div></label>
+          <div class="logs-severity-overview" role="group" :aria-label="t('logs.severityOverview')">
+            <button v-for="level in levels" :key="level" type="button" :class="`is-${level.toLocaleLowerCase()}`" :aria-pressed="levelFilter === level" @click="levelFilter = level"><span>{{ levelLabel(level) }}</span><strong>{{ counts[level] }}</strong></button>
+          </div>
         </section>
 
         <p v-if="logs.entries.length" class="logs-results-summary">{{t('logs.summary',{visible:filteredEntries.length,total:logs.entries.length})}}</p>

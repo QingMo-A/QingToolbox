@@ -15,11 +15,13 @@ use std::{
 };
 
 use crate::device_diagnostics::{self as diag, Event as E, Level as L, Reason as R};
+use crate::device_commands;
 #[cfg(test)]
 use crate::device_pairing::Relationship;
 use crate::device_pairing::{
     DeviceAction, ForwardedNotification, OutboundPeer, PairingCore, PairingSnapshot,
 };
+use crate::device_recovery::{DiscoveryRecovery, PeerHealth};
 use mdns_sd::{ResolvedService, ScopedIp, ServiceDaemon, ServiceEvent, ServiceInfo};
 use serde::Serialize;
 
@@ -28,7 +30,6 @@ const PROTOCOL_VERSION: &str = "1";
 const PROBE_TIMEOUT: Duration = Duration::from_millis(400);
 const RECHECK_INTERVAL: Duration = Duration::from_secs(4);
 const MAX_CANDIDATES: usize = 64;
-const REDISCOVER_INTERVAL: Duration = Duration::from_secs(30);
 const LOST_ENDPOINT_GRACE: Duration = Duration::from_secs(120);
 
 #[derive(Clone)]
@@ -51,6 +52,7 @@ fn merged_peer(candidates: &BTreeMap<String, Candidate>, id: &str) -> Option<Out
         .collect::<Vec<_>>();
     aliases.sort_by_key(|candidate| {
         (
+            !candidate.service_name.starts_with("reverse:"),
             candidate.lost_at.is_some(),
             !candidate.reachable,
             std::cmp::Reverse(candidate.resolved_at),
@@ -113,6 +115,8 @@ struct Runtime {
 #[serde(rename_all = "camelCase")]
 pub struct DeviceSnapshot {
     enabled: bool,
+    #[serde(rename = "commandConsent")]
+    command_consent: bool,
     error: Option<String>,
     nearby: Vec<NearbyDevice>,
     pairing: PairingSnapshot,
@@ -136,6 +140,21 @@ pub struct TransferTarget {
     pub addresses: Vec<String>,
 }
 
+fn bind_device_listener(previous: u16) -> std::io::Result<TcpListener> {
+    let dual = |port| {
+        use socket2::{Domain, Socket, Type};
+        let socket = Socket::new(Domain::IPV6, Type::STREAM, None)?;
+        socket.set_only_v6(false)?;
+        socket.bind(&SocketAddr::from(([0u16; 8], port)).into())?;
+        socket.listen(128)?;
+        Ok::<TcpListener, std::io::Error>(socket.into())
+    };
+    let port = if previous >= 1024 { previous } else { 0 };
+    dual(port).or_else(|_| dual(0)).or_else(|_| {
+        TcpListener::bind(("0.0.0.0", port)).or_else(|_| TcpListener::bind(("0.0.0.0", 0)))
+    })
+}
+
 pub struct DeviceManager {
     identity: Result<String, String>,
     name: String,
@@ -146,6 +165,51 @@ pub struct DeviceManager {
 }
 
 impl DeviceManager {
+    #[cfg(windows)]
+    pub(crate) fn badge_targets(&self) -> Vec<crate::badge_drop::Target> {
+        if !self.is_enabled() { return vec![]; }
+        let Ok(core) = &self.pairing else { return vec![] };
+        let snapshot = core.snapshot();
+        let mut targets = snapshot.paired.into_iter()
+            .filter(|p| snapshot.online.contains(&p.id))
+            .map(|p| crate::badge_drop::Target {
+                name: p.remark.map(|r| format!("{r} ({})", p.name)).unwrap_or(p.name),
+                intimate: p.relationship == crate::device_pairing::Relationship::Intimate,
+                platform: p.platform, id: p.id,
+            }).collect::<Vec<_>>();
+        targets.sort_by_key(|p| (!p.intimate, p.name.clone()));
+        targets
+    }
+
+    pub fn island_values(&self) -> qing_island::DeviceValues {
+        let enabled = self.shared.lock().unwrap_or_else(|e| e.into_inner()).enabled;
+        match &self.pairing {
+            Ok(core) if enabled => core.island_values(),
+            _ => Default::default(),
+        }
+    }
+
+    pub(crate) fn remote_control(&self, peer_id: &str, quality: &str, setup: &crate::device_pairing::remote::Setup) -> Result<(), String> {
+        let core = self.pairing.as_ref().map_err(Clone::clone)?;
+        let record = core.snapshot().paired.into_iter().find(|p| p.id == peer_id && p.platform == "android" &&
+            p.relationship == crate::device_pairing::Relationship::Intimate).ok_or("仅支持亲密 Android 设备")?;
+        let stop = self.runtime.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            .map(|runtime| Arc::clone(&runtime.stop)).ok_or("请先开启附近发现。")?;
+        let peer = merged_peer(&self.shared.lock().unwrap_or_else(|e| e.into_inner()).candidates, &record.discovery_id)
+            .ok_or("设备暂不可用。")?;
+        core.start_remote(peer, peer_id, &stop, quality, setup)
+    }
+
+    pub(crate) fn query_command(&self, peer_id: &str, request: &device_commands::Request) -> Result<device_commands::Response, String> {
+        let core = self.pairing.as_ref().map_err(Clone::clone)?;
+        let record = core.snapshot().paired.into_iter().find(|peer| peer.id == peer_id)
+            .ok_or("所选设备尚未配对。")?;
+        let stop = self.runtime.lock().unwrap_or_else(|error| error.into_inner()).as_ref()
+            .map(|runtime| Arc::clone(&runtime.stop)).ok_or("请先开启附近发现。")?;
+        let peer = merged_peer(&self.shared.lock().unwrap_or_else(|error| error.into_inner()).candidates, &record.discovery_id)
+            .ok_or("设备指令端点暂不可用。")?;
+        core.query_command(peer, peer_id, request, &stop)
+    }
     pub(crate) fn transfer_identity(&self) -> (&str, Option<String>) {
         (&self.name, self.identity.as_ref().ok().cloned())
     }
@@ -201,6 +265,8 @@ impl DeviceManager {
         nearby.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
         DeviceSnapshot {
             enabled: shared.enabled,
+            command_consent: self.settings_file.as_ref().is_some_and(|file|
+                device_commands::enabled(&file.with_file_name("allow-device-commands"))),
             error: shared
                 .error
                 .clone()
@@ -351,6 +417,25 @@ impl DeviceManager {
         }
     }
 
+    pub fn set_clipboard(&self, id: &str, enabled: bool) -> Result<(), String> {
+        self.pairing.as_ref().map_err(Clone::clone)?.set_clipboard(id, enabled)
+    }
+
+    pub fn watch_clipboard(&self, hwnd: usize) {
+        let Ok(core) = &self.pairing else { return };
+        let shared = self.shared.clone();
+        let core = core.clone();
+        crate::device_pairing::clipboard::watch(hwnd, core, move |discovery_id| {
+            let state = shared.lock().unwrap_or_else(|e|e.into_inner());
+            if !state.enabled { return None; }
+            merged_peer(&state.candidates, discovery_id)
+        });
+    }
+
+    pub fn set_auto_desktop(&self, peer_id: &str, enabled: bool) -> Result<(), String> {
+        self.pairing.as_ref().map_err(Clone::clone)?.set_auto_desktop(peer_id, enabled)
+    }
+
     pub fn set_remark(&self, peer_id: &str, remark: &str) -> Result<(), String> {
         self.pairing
             .as_ref()
@@ -493,8 +578,10 @@ impl DeviceManager {
 
     fn start_inner(&self) -> Result<Runtime, String> {
         let id = self.identity.as_ref().map_err(Clone::clone)?;
-        let listener =
-            TcpListener::bind(("0.0.0.0", 0)).map_err(|e| format!("无法打开设备发现端口：{e}"))?;
+        let cache = self.settings_file.as_ref().map(|p| p.with_file_name("listener-port"));
+        let previous = cache.as_ref().and_then(|p| fs::read_to_string(p).ok())
+            .and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        let listener = bind_device_listener(previous).map_err(|e| format!("无法打开设备发现端口：{e}"))?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let daemon = ServiceDaemon::new().map_err(|e| format!("局域网发现不可用：{e}"))?;
@@ -529,8 +616,18 @@ impl DeviceManager {
         };
         let stop = Arc::new(AtomicBool::new(false));
         let accept_stop = Arc::clone(&stop);
+        if listener.local_addr().is_ok_and(|a| a.is_ipv4()) {
+            diag::record(L::Warning, E::ListenerIpv4Only, R::None, None, None, false);
+        }
+        diag::record(L::Information, if port == previous { E::ListenerReused } else { E::ListenerChanged },
+            R::None, None, Some(&port.to_string()), false);
+        if let Some(path) = cache.filter(|_| port != previous) {
+            if let Some(parent) = path.parent() { let _ = fs::create_dir_all(parent); }
+            let _ = fs::write(path, port.to_string());
+        }
         let accept_id = id.clone();
         let pairing = self.pairing.as_ref().ok().cloned();
+        if let Some(core) = &pairing { core.set_listener_port(port); }
         let accept = thread::spawn(move || accept_loop(listener, accept_stop, accept_id, pairing));
         let browse_stop = Arc::clone(&stop);
         let shared = Arc::clone(&self.shared);
@@ -703,6 +800,80 @@ fn parse_candidate(info: &ResolvedService, own_id: &str) -> Option<Candidate> {
     })
 }
 
+/// CLI shares the installed identity but only browses. It does not advertise a
+/// second host or start another instance of the device listener.
+pub(crate) fn command_cli(args: &[String]) -> Result<serde_json::Value, String> {
+    use serde_json::{json, to_value};
+    if args == ["schema"] {
+        return Ok(device_commands::cli_schema());
+    }
+    let profile = crate::paths::user_data_root().ok_or("设备数据目录不可用。")?;
+    let directory = profile.join("Devices");
+    if !directory.join("pairing-key.dpapi").is_file() || !directory.join("paired.json").is_file() {
+        return Err("请先在工具箱配对设备。".into());
+    }
+    let id = fs::read_to_string(directory.join("discovery-id")).map_err(|e| e.to_string())?;
+    let id = id.trim();
+    if !valid_id(id) { return Err("设备标识无效。".into()); }
+    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "QingToolbox".into());
+    let core = PairingCore::new(&profile, id, &name)?;
+    if args == ["list"] {
+        return Ok(json!({"devices":core.snapshot().paired}));
+    }
+    let [peer_id, method, tail @ ..] = args else {
+        return Err("用法：qing-device schema、qing-device list 或 qing-device <设备 ID> <指令> [参数]".into());
+    };
+    if tail.len() > 1 { return Err("设备指令参数过多。".into()); }
+    let parameter = tail.first();
+    let install_path = if method == device_commands::APK_INSTALL {
+        Some(Path::new(parameter.ok_or("请提供本地 APK 路径。")?))
+    } else {
+        None
+    };
+    let request = if install_path.is_none() {
+        let (offset, package_name) = if method == "android.app.open" {
+            (None, parameter)
+        } else {
+            (parameter.map(|arg| arg.parse::<u16>()).transpose().map_err(|_| "偏移无效。")?, None)
+        };
+        let request: device_commands::Request = serde_json::from_value(json!({"version":1,"method":method,"offset":offset,"packageName":package_name}))
+            .map_err(|_| "未知的设备指令。")?;
+        request.validate().map_err(str::to_owned)?;
+        Some(request)
+    } else {
+        None
+    };
+    let record = core.snapshot().paired.into_iter().find(|record| record.id == *peer_id)
+        .ok_or("未找到已配对设备 ID。")?;
+    if install_path.is_some() && (record.platform != "android" || record.relationship != crate::device_pairing::Relationship::Intimate) {
+        return Err("APK 安装只支持已设为亲密设备的 Android 手机。".into());
+    }
+    let mdns = ServiceDaemon::new().map_err(|e| e.to_string())?;
+    let result = (|| {
+        let receiver = mdns.browse(SERVICE_TYPE).map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while let Ok(event) = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            if let ServiceEvent::ServiceResolved(info) = event {
+                if let Some(candidate) = parse_candidate(&info, id).filter(|candidate|
+                    candidate.id == record.discovery_id && candidate.platform == record.platform) {
+                    let peer = OutboundPeer { discovery_id: candidate.id, addresses: candidate.addresses };
+                    let stop = AtomicBool::new(false);
+                    let answer = match (request.as_ref(), install_path) {
+                        (Some(request), _) => core.query_command(peer, peer_id, request, &stop),
+                        (None, Some(path)) => core.install_apk(peer, peer_id, path, &stop),
+                        (None, None) => unreachable!("CLI operation validated above"),
+                    }?;
+                    return to_value(answer).map_err(|e| e.to_string());
+                }
+            }
+            if Instant::now() >= deadline { break; }
+        }
+        Err("局域网内未发现该设备。".into())
+    })();
+    let _ = mdns.shutdown();
+    result
+}
+
 fn browse_loop(
     mut receiver: mdns_sd::Receiver<ServiceEvent>,
     stop: Arc<AtomicBool>,
@@ -712,7 +883,8 @@ fn browse_loop(
     daemon: ServiceDaemon,
 ) {
     let mut last_recheck = Instant::now();
-    let mut last_rediscover = Instant::now();
+    let mut last_recovery_check = Instant::now();
+    let mut recovery = DiscoveryRecovery::default();
     while !stop.load(Ordering::Acquire) {
         match receiver.recv_timeout(Duration::from_millis(300)) {
             Ok(ServiceEvent::ServiceResolved(info)) => {
@@ -789,34 +961,66 @@ fn browse_loop(
             }
             _ => {}
         }
-        let refresh_routes = last_rediscover.elapsed() >= Duration::from_secs(5)
-            && pairing
-                .as_ref()
-                .is_some_and(|core| core.take_endpoint_refresh_request());
-        if refresh_routes || last_rediscover.elapsed() >= REDISCOVER_INTERVAL {
-            let snapshot = pairing.as_ref().map(|core| core.snapshot());
-            let missing = refresh_routes
-                || snapshot.as_ref().is_some_and(|snapshot| {
-                    let state = shared.lock().unwrap_or_else(|e| e.into_inner());
-                    snapshot.paired.iter().any(|peer| {
-                        !snapshot.online.contains(&peer.id)
-                            || !state
-                                .candidates
-                                .values()
-                                .any(|candidate| candidate.id == peer.discovery_id)
-                    })
+        if let Some(core) = &pairing {
+            for (record, addr) in core.take_reverse_routes() {
+                let key = format!("reverse:{}", record.id);
+                let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                if state.candidates.len() >= MAX_CANDIDATES && !state.candidates.contains_key(&key) { continue; }
+                let changed = state.candidates.get(&key).map_or(true, |c| c.addresses != [addr]);
+                let now = Instant::now();
+                if !changed {
+                    if let Some(old) = state.candidates.get_mut(&key) { old.resolved_at = now; }
+                    continue;
+                }
+                state.candidates.insert(key.clone(), Candidate {
+                    id: record.discovery_id.clone(), name: record.name, platform: record.platform,
+                    service_name: key, addresses: vec![addr], reachable: false, failed_probes: 0,
+                    lost_at: Some(now), resolved_at: now,
                 });
-            if missing {
-                if refresh_routes {
+                drop(state);
+                diag::record(L::Information, E::EndpointResolved, R::None, Some(&record.discovery_id), Some("reverse-ping"), false);
+                core.refresh_online(OutboundPeer { discovery_id: record.discovery_id, addresses: vec![addr] }, Arc::clone(&stop), true);
+            }
+        }
+        if last_recovery_check.elapsed() >= Duration::from_secs(5) {
+            let mut retry_peers = Vec::new();
+            if let Some(core) = &pairing {
+                let snapshot = core.snapshot();
+                let authenticated = core.authenticated_times();
+                let peers = {
+                    let state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    snapshot
+                        .paired
+                        .iter()
+                        .map(|peer| PeerHealth {
+                            key: peer.id.clone(),
+                            missing: !snapshot.online.contains(&peer.id)
+                                || !state
+                                    .candidates
+                                    .values()
+                                    .any(|candidate| candidate.id == peer.discovery_id),
+                            authenticated_at: authenticated.get(&peer.id).copied(),
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let failed = core.take_endpoint_refresh_requests();
+                retry_peers = recovery.poll(Instant::now(), &peers, &failed);
+                for key in &retry_peers {
                     diag::record(
                         L::Information,
-                        E::EndpointRefreshRequested,
-                        R::Network,
+                        E::DiscoveryPeerRetry,
+                        if failed.contains(key) {
+                            R::Network
+                        } else {
+                            R::NoEndpoint
+                        },
+                        Some(key),
                         None,
-                        None,
-                        true,
+                        false,
                     );
                 }
+            }
+            if !retry_peers.is_empty() {
                 // Refresh only the DNS browse subscription, never trust, listeners or transfers.
                 let _ = daemon.stop_browse(SERVICE_TYPE);
                 match daemon.browse(SERVICE_TYPE) {
@@ -841,7 +1045,7 @@ fn browse_loop(
                     ),
                 }
             }
-            last_rediscover = Instant::now();
+            last_recovery_check = Instant::now();
         }
         if last_recheck.elapsed() >= RECHECK_INTERVAL {
             shared
@@ -849,6 +1053,9 @@ fn browse_loop(
                 .unwrap_or_else(|e| e.into_inner())
                 .candidates
                 .retain(|_, candidate| {
+                    if candidate.service_name.starts_with("reverse:") {
+                        return candidate.resolved_at.elapsed() < LOST_ENDPOINT_GRACE;
+                    }
                     let keep = candidate
                         .lost_at
                         .map_or(true, |time| time.elapsed() < LOST_ENDPOINT_GRACE);
@@ -944,6 +1151,22 @@ fn browse_loop(
     }
 }
 
+#[test]
+fn listener_reuses_available_port_and_handles_conflicts() {
+    let first = bind_device_listener(0).unwrap();
+    let port = first.local_addr().unwrap().port();
+    let other = bind_device_listener(port).unwrap();
+    assert_ne!(other.local_addr().unwrap().port(), port);
+    drop(first);
+    let listener = bind_device_listener(port).unwrap();
+    assert_eq!(listener.local_addr().unwrap().port(), port);
+    for addr in ["127.0.0.1", "::1"] {
+        if addr == "::1" && listener.local_addr().unwrap().is_ipv4() { continue; }
+        let _client = TcpStream::connect((addr, port)).unwrap();
+        assert!(listener.accept().unwrap().1.ip().to_canonical().is_loopback());
+    }
+}
+
 fn accept_loop(
     listener: TcpListener,
     stop: Arc<AtomicBool>,
@@ -977,6 +1200,10 @@ fn accept_loop(
                     } else if &marker == b"QDM1" {
                         if let Some(core) = &pairing {
                             core.accept_action(stream, Arc::clone(&stop));
+                        }
+                    } else if &marker == device_commands::MARKER {
+                        if let Some(core) = &pairing {
+                            core.accept_command(stream, Arc::clone(&stop));
                         }
                     }
                 }

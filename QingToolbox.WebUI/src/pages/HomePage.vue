@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { computed, inject, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { invoke } from '@tauri-apps/api/core'
+import { TauriTransport } from '../bridge/transport/TauriTransport'
 import { useAppStore } from '../app/store'
 import { useModuleStore } from '../app/moduleStore'
+import { useToastStore } from '../app/toastStore'
 import type { ModuleClient } from '../bridge/clients/ModuleClient'
 import type { ModuleSnapshotItem } from '../contracts/modules'
 import QPage from '../design-system/components/QPage.vue'
@@ -10,15 +13,29 @@ import QButton from '../design-system/components/QButton.vue'
 import QBadge from '../design-system/components/QBadge.vue'
 import QIcon from '../design-system/components/QIcon.vue'
 import ModuleIcon from '../modules/ModuleIcon.vue'
+import ModuleDescription from '../modules/ModuleDescription.vue'
 import QSkeleton from '../design-system/components/QSkeleton.vue'
 import { useLocalization } from '../localization/localization'
 import { bridgeStateKey } from '../presentation/workspacePresentation'
+import { hasModuleIssues } from '../modules/moduleStateSummary'
+import { moduleOperationFailureKey, moduleOperationLabelKey, moduleRuntimeStateKey, type LifecycleModuleOperation } from '../modules/modulePresentation'
 
 const app = useAppStore()
 const modules = useModuleStore()
+const toast = useToastStore()
 const client = inject<ModuleClient>('moduleClient')!
 const router = useRouter()
-const {t}=useLocalization();const bridgeLabel=(value:string)=>{const key=bridgeStateKey(value);return key?t(key):value}
+const { currentLocale, t } = useLocalization()
+const playerInstalled = ref(false)
+async function player(launch: boolean) {
+  try {
+    playerInstalled.value = await invoke<boolean>('qing_player', { launch })
+    if (!launch || playerInstalled.value) return
+  } catch { if (!launch) return }
+  toast.show(currentLocale.value.startsWith('zh') ? '无法启动 Qing Player，请检查安装。' : 'Check your Qing Player installation.', 'error')
+}
+onMounted(() => { if (TauriTransport.isAvailable()) void player(false) })
+const bridgeLabel = (value: string) => { const key = bridgeStateKey(value); return key ? t(key) : value }
 
 async function refresh() {
   modules.begin()
@@ -30,12 +47,18 @@ watch(() => app.bridge, bridge => {
   if (bridge === 'Connected' && modules.status === 'idle') void refresh()
 }, { immediate: true })
 
-const moduleIssues = computed(() => modules.modules.filter(module => !module.isValid || module.errorCount > 0))
-const recoveryBlocked = computed(() => modules.modules.filter(module => module.isExecutionBlocked))
-const startupApproval = computed(() => modules.modules.filter(module => module.startupAuthorizationState === 'ChangedNeedsConfirmation'))
-const attentionIds = computed(() => new Set([...moduleIssues.value, ...recoveryBlocked.value, ...startupApproval.value].map(module => module.id)))
-const startupEnabled = computed(() => modules.modules.filter(module => module.isStartupEnabled))
-const runningPreview = computed(() => modules.runningModules.slice(0, 3))
+// The clock only drives the greeting and date line, so a minute is plenty.
+const now = ref(new Date())
+let clock: ReturnType<typeof setInterval> | undefined
+onMounted(() => { clock = setInterval(() => { now.value = new Date() }, 60_000) })
+onBeforeUnmount(() => { if (clock) clearInterval(clock) })
+const greeting = computed(() => {
+  const hour = now.value.getHours()
+  return t(hour < 5 || hour >= 18 ? 'home.greeting.evening' : hour < 11 ? 'home.greeting.morning' : hour < 13 ? 'home.greeting.noon' : 'home.greeting.afternoon')
+})
+const today = computed(() => new Intl.DateTimeFormat(currentLocale.value, { month: 'long', day: 'numeric', weekday: 'long' }).format(now.value))
+
+const attention = computed(() => modules.modules.filter(module => hasModuleIssues(module) || module.isExecutionBlocked || module.startupAuthorizationState === 'ChangedNeedsConfirmation'))
 const hasSnapshot = computed(() => modules.lastUpdatedAt !== null)
 const waitingForHost = computed(() => app.bridge !== 'Connected' && !hasSnapshot.value && modules.modules.length === 0)
 const snapshotWarning = computed(() => {
@@ -44,100 +67,125 @@ const snapshotWarning = computed(() => {
   if (app.bridge !== 'Connected') return t('home.disconnected')
   return ''
 })
-const environment = computed(() => app.snapshot?.environmentDisplayName || app.mode || 'Development')
-const hostVersion = computed(() => app.snapshot?.hostVersion || 'Unavailable')
+const summary = computed(() => modules.modules.length
+  ? t('home.summary', { total: modules.modules.length, running: modules.runningModules.length })
+  : t('home.summaryEmpty'))
+// Running first, then by name: what is in use is what gets opened again.
+const launcher = computed(() => [...modules.modules].sort((a, b) =>
+  Number(b.runtimeState === 'Running') - Number(a.runtimeState === 'Running') || a.displayName.localeCompare(b.displayName, currentLocale.value)))
+const operable = computed(() => app.bridge === 'Connected' && modules.status === 'ready')
 
-async function navigate(path: string) { await router.push(path) }
-async function browse(filter: 'all' | 'issues' = 'all', selectedId: string | null = null) {
+function openCommandPalette() { window.dispatchEvent(new CustomEvent('qing:open-command-palette')) }
+async function showDetails(module: ModuleSnapshotItem | null, filter: 'all' | 'issues' = 'all') {
   modules.stateFilter = filter
-  modules.selectedModuleId = selectedId
-  await navigate('/modules')
+  modules.selectedModuleId = module?.id ?? null
+  await router.push('/modules')
 }
-const openIssues = () => browse('issues', moduleIssues.value[0]?.id ?? null)
-const openBlocked = () => browse('all', recoveryBlocked.value[0]?.id ?? null)
-const openStartupApproval = () => browse('all', startupApproval.value[0]?.id ?? null)
-function openPrimaryAttention() {
-  if (moduleIssues.value.length) return openIssues()
-  if (recoveryBlocked.value.length) return openBlocked()
-  if (startupApproval.value.length) return openStartupApproval()
-  return browse('all')
+const canOpen = (module: ModuleSnapshotItem) => module.canOpen && !module.isExecutionBlocked
+const stateLabel = (module: ModuleSnapshotItem) => {
+  if (!module.isValid) return t('moduleState.invalid')
+  const key = moduleRuntimeStateKey(module.runtimeState)
+  return key ? t(key) : module.runtimeState
 }
-const openStartsOnLaunch = () => browse('all', startupEnabled.value[0]?.id ?? null)
-const viewModule = (module: ModuleSnapshotItem) => browse('all', module.id)
+async function run(module: ModuleSnapshotItem, operation: LifecycleModuleOperation) {
+  if (!operable.value || !modules.beginOperation(module.id, operation)) return
+  try {
+    modules.complete(await (operation === 'open' ? client.open(module.id) : client.deactivate(module.id)))
+  } catch {
+    toast.show(t(moduleOperationFailureKey(operation), { name: module.displayName }), 'error')
+    try { modules.complete(await client.getSnapshot()) } catch { /* Keep the last confirmed state. */ }
+  } finally {
+    modules.endOperation(module.id)
+  }
+}
+/** A tile opens what can be opened and explains the rest. */
+function launch(module: ModuleSnapshotItem) {
+  if (canOpen(module)) void run(module, 'open')
+  else void showDetails(module)
+}
 </script>
 
 <template>
   <QPage class="dashboard-page">
     <section class="dashboard-welcome">
       <div class="dashboard-welcome-copy">
-        <span class="dashboard-eyebrow">{{t('home.workspace',{environment})}}</span>
-        <h1>QingToolbox</h1>
-        <p>{{t('home.subtitle')}}</p>
-        <div class="dashboard-actions">
-          <RouterLink class="q-button is-primary" to="/modules">{{t('home.browse')}}</RouterLink><RouterLink class="q-button" to="/running">{{t('home.viewRunning')}}</RouterLink>
-        </div>
+        <span class="dashboard-eyebrow">{{ today }}</span>
+        <h1>{{ greeting }}</h1>
+        <p>{{ summary }}</p>
       </div>
-      <dl class="dashboard-host-state">
-        <div><dt>{{t('home.environment')}}</dt><dd>{{ environment }}</dd></div><div><dt>{{t('home.hostVersion')}}</dt><dd>{{ hostVersion }}</dd></div><div><dt>{{t('home.bridge')}}</dt><dd><QBadge :tone="app.bridge === 'Connected' ? 'success' : 'warning'">{{bridgeLabel(app.bridge)}}</QBadge></dd></div>
-      </dl>
+      <div class="home-shortcuts">
+      <button type="button" class="dashboard-search" @click="openCommandPalette">
+        <QIcon name="search" :size="18" /><span>{{ t('home.search') }}</span><kbd>Ctrl K</kbd>
+      </button>
+      <QButton v-if="playerInstalled" @click="player(true)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><path fill="currentColor" stroke="none" d="M9 6.8v10.4l8-5.2z"/></svg>
+        Qing Player
+      </QButton>
+      </div>
     </section>
 
     <div v-if="snapshotWarning" class="dashboard-stale-notice" role="status">
       <QIcon name="statusWarning" />
       <span>{{ snapshotWarning }}</span>
-      <QButton v-if="modules.status === 'error'" @click="refresh">{{t('home.retry')}}</QButton>
+      <QButton v-if="modules.status === 'error'" @click="refresh">{{ t('home.retry') }}</QButton>
     </div>
 
     <section v-if="waitingForHost" class="q-empty dashboard-waiting" aria-live="polite">
       <div class="q-empty-icon"><QIcon name="statusInfo" :size="28" /></div>
-      <h3>{{t('home.waiting')}}</h3><p>{{t('home.waitingHint')}}</p><QBadge tone="warning">{{bridgeLabel(app.bridge)}}</QBadge>
+      <h3>{{ t('home.waiting') }}</h3><p>{{ t('home.waitingHint') }}</p><QBadge tone="warning">{{ bridgeLabel(app.bridge) }}</QBadge>
     </section>
     <section v-else-if="modules.status === 'loading' && !hasSnapshot" class="dashboard-loading" :aria-label="t('home.loading')">
       <QSkeleton v-for="item in 4" :key="item" />
     </section>
     <section v-else-if="modules.status === 'error' && !hasSnapshot" class="q-empty dashboard-full-error">
       <div class="q-empty-icon"><QIcon name="statusDanger" :size="28" /></div>
-      <h3>{{t('home.unavailable')}}</h3><p>{{t('home.unavailableHint')}}</p><QButton @click="refresh"><QIcon name="refresh" /> {{t('home.retry')}}</QButton>
+      <h3>{{ t('home.unavailable') }}</h3><p>{{ t('home.unavailableHint') }}</p><QButton @click="refresh"><QIcon name="refresh" /> {{ t('home.retry') }}</QButton>
     </section>
     <template v-else>
-      <section class="dashboard-overview" aria-labelledby="workspace-overview-title">
-        <h2 id="workspace-overview-title">{{t('home.overview')}}</h2>
-        <div class="dashboard-overview-grid">
-          <button @click="browse('all')"><span>{{t('home.total')}}</span><strong>{{modules.modules.length}}</strong><small>{{t('home.browseInstalled')}}</small></button>
-          <button @click="navigate('/running')"><span>{{t('home.running')}}</span><strong class="success">{{modules.runningModules.length}}</strong><small>{{t('home.reviewRunning')}}</small></button><button @click="openPrimaryAttention"><span>{{t('home.attention')}}</span><strong class="warning">{{attentionIds.size}}</strong><small>{{t('home.reviewHealth')}}</small></button><button @click="openStartsOnLaunch"><span>{{t('home.starts')}}</span><strong class="accent">{{startupEnabled.length}}</strong><small>{{t('home.reviewStartup')}}</small></button>
+      <button v-if="attention.length" type="button" class="dashboard-attention" @click="showDetails(attention[0], 'issues')">
+        <QIcon name="statusWarning" /><span>{{ t('home.attentionBanner', { count: attention.length }) }}</span><em>{{ t('home.review') }}<QIcon name="arrowRight" :size="14" /></em>
+      </button>
+
+      <section class="dashboard-launcher" aria-labelledby="launcher-title">
+        <header class="dashboard-section-head">
+          <h2 id="launcher-title">{{ t('home.launcher') }}<span>{{ modules.modules.length }}</span></h2>
+          <RouterLink to="/modules">{{ t('home.allModules') }}<QIcon name="arrowRight" :size="14" /></RouterLink>
+        </header>
+        <div class="dashboard-launcher-grid">
+          <button v-for="module in launcher" :key="module.id" type="button" class="dashboard-tile"
+            :class="{ 'is-running': module.runtimeState === 'Running', 'is-issue': hasModuleIssues(module), 'is-busy': !!modules.operations[module.id] }"
+            :disabled="!!modules.operations[module.id]" :title="module.displayDescription" @click="launch(module)">
+            <ModuleIcon :icon-data-url="module.iconDataUrl" :alt="module.displayName" :fallback="module.displayName" />
+            <span class="dashboard-tile-text"><strong>{{ module.displayName }}</strong><small><i aria-hidden="true" />{{ stateLabel(module) }}</small></span>
+            <span class="dashboard-tile-go" aria-hidden="true"><QIcon :name="canOpen(module) ? 'arrowRight' : 'statusInfo'" :size="15" /></span>
+          </button>
+          <RouterLink to="/modules" class="dashboard-tile is-add">
+            <span class="dashboard-tile-plus"><QIcon name="plus" :size="18" /></span>
+            <span class="dashboard-tile-text"><strong>{{ t('home.addModule') }}</strong><small v-if="!modules.modules.length">{{ t('home.launcherEmpty') }}</small></span>
+          </RouterLink>
         </div>
       </section>
 
-      <div class="dashboard-main-grid">
-        <section class="dashboard-section dashboard-attention" aria-labelledby="attention-title">
-          <header><div><h2 id="attention-title">{{t('home.attention')}}</h2><p>{{t('home.attentionHint')}}</p></div></header>
-          <div v-if="attentionIds.size" class="dashboard-attention-list">
-            <button v-if="moduleIssues.length" @click="openIssues"><QIcon name="statusWarning" /><span><strong>{{t('home.moduleIssues')}}</strong><small>{{t(moduleIssues.length===1?'home.moduleIssueOne':'home.moduleIssueMany',{count:moduleIssues.length})}}</small></span><em>{{moduleIssues.length}}</em></button>
-            <button v-if="recoveryBlocked.length" @click="openBlocked"><QIcon name="statusDanger" /><span><strong>{{t('home.recovery')}}</strong><small>{{t(recoveryBlocked.length===1?'home.recoveryOne':'home.recoveryMany',{count:recoveryBlocked.length})}}</small></span><em>{{recoveryBlocked.length}}</em></button>
-            <button v-if="startupApproval.length" @click="openStartupApproval"><QIcon name="statusInfo" /><span><strong>{{t('home.approval')}}</strong><small>{{t(startupApproval.length===1?'home.approvalOne':'home.approvalMany',{count:startupApproval.length})}}</small></span><em>{{startupApproval.length}}</em></button>
-          </div>
-          <div v-else class="dashboard-ready"><QIcon name="statusSuccess" :size="24" /><div><strong>{{t('home.ready')}}</strong><p>{{t('home.readyHint')}}</p></div></div>
-        </section>
-
-        <section class="dashboard-section dashboard-running" aria-labelledby="running-title">
-          <header><div><h2 id="running-title">{{t('home.runningNow')}}</h2><p>{{t('home.runningHint')}}</p></div><RouterLink v-if="modules.runningModules.length" to="/running">{{t('home.viewAll')}}</RouterLink></header>
-          <div v-if="runningPreview.length" class="dashboard-running-list">
-            <article v-for="module in runningPreview" :key="module.id">
-              <ModuleIcon :icon-data-url="module.iconDataUrl" :alt="module.displayName" :fallback="module.displayName" />
-              <div><div class="dashboard-module-title"><strong>{{module.displayName}}</strong><QBadge tone="success">{{t('moduleState.running')}}</QBadge></div><small>v{{module.version}}</small><p>{{module.displayDescription}}</p></div>
-              <button @click="viewModule(module)">{{t('home.details')}}</button>
-            </article>
-          </div>
-          <div v-else class="dashboard-running-empty"><QIcon name="running" :size="24" /><div><strong>{{t('home.noneRunning')}}</strong><p>{{t('home.noneRunningHint')}}</p><RouterLink to="/modules">{{t('home.browse')}}</RouterLink></div></div>
-        </section>
-      </div>
-
-      <section class="dashboard-destinations" aria-labelledby="destinations-title">
-        <h2 id="destinations-title">{{t('home.destinations')}}</h2>
-        <div>
-          <RouterLink to="/modules"><QIcon name="modules" /><span><strong>{{t('home.modules')}}</strong><small>{{t('home.modulesHint')}}</small></span></RouterLink><RouterLink to="/running"><QIcon name="running" /><span><strong>{{t('home.runningDestination')}}</strong><small>{{t('home.runningDestinationHint')}}</small></span></RouterLink><RouterLink to="/settings"><QIcon name="settings" /><span><strong>{{t('home.settings')}}</strong><small>{{t('home.settingsHint')}}</small></span></RouterLink>
+      <section v-if="modules.runningModules.length" class="dashboard-section dashboard-running" aria-labelledby="running-title">
+        <header class="dashboard-section-head">
+          <h2 id="running-title">{{ t('home.runningNow') }}<span>{{ modules.runningModules.length }}</span></h2>
+        </header>
+        <div class="dashboard-running-list">
+          <article v-for="module in modules.runningModules" :key="module.id">
+            <ModuleIcon :icon-data-url="module.iconDataUrl" :alt="module.displayName" :fallback="module.displayName" />
+            <div><strong>{{ module.displayName }}</strong><p><ModuleDescription :text="module.displayDescription" /></p></div>
+            <div class="dashboard-running-actions">
+              <QButton v-if="canOpen(module)" variant="primary" :disabled="!operable || !!modules.operations[module.id]" @click="run(module, 'open')">{{ t(moduleOperationLabelKey('open', modules.operations[module.id] === 'open')) }}</QButton>
+              <QButton v-if="module.canDeactivate && !module.isExecutionBlocked" variant="ghost" :disabled="!operable || !!modules.operations[module.id]" @click="run(module, 'deactivate')">{{ t(moduleOperationLabelKey('deactivate', modules.operations[module.id] === 'deactivate')) }}</QButton>
+              <button type="button" class="dashboard-details-link" :aria-label="`${t('home.details')}: ${module.displayName}`" @click="showDetails(module)"><QIcon name="arrowRight" :size="16" /></button>
+            </div>
+          </article>
         </div>
       </section>
     </template>
   </QPage>
 </template>
+<style scoped>
+.home-shortcuts { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
+.home-shortcuts .dashboard-search { flex:1 1 198px; min-width:0 }
+</style>

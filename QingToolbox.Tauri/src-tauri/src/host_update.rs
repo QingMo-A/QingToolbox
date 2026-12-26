@@ -1660,7 +1660,7 @@ fn fetch_asset(
     cancel: &AtomicBool,
     sink: &mut impl FnMut(&[u8], u64) -> Result<(), DownloadFailure>,
 ) -> Result<u64, DownloadFailure> {
-    fetch_http(initial_url, expected_size, true, false, cancel, sink)
+    fetch_http(initial_url, expected_size, true, Source::Release, cancel, sink)
 }
 
 /// Repository callers validate the immutable package URL before calling this.
@@ -1672,7 +1672,7 @@ pub(crate) fn fetch_repository(
     exact: bool,
     sink: &mut impl FnMut(&[u8], u64) -> Result<(), DownloadFailure>,
 ) -> Result<u64, DownloadFailure> {
-    fetch_http(url, size, exact, true, &AtomicBool::new(false), sink)
+    fetch_http(url, size, exact, Source::Modules, &AtomicBool::new(false), sink)
 }
 
 #[cfg(not(windows))]
@@ -1686,11 +1686,22 @@ pub(crate) fn fetch_repository(
 }
 
 #[cfg(windows)]
+enum Source { Release, Modules, Companion }
+
+#[cfg(windows)]
+pub(crate) fn fetch_companion(
+    url: &str, size: u64, exact: bool,
+    sink: &mut impl FnMut(&[u8], u64) -> Result<(), DownloadFailure>,
+) -> Result<u64, DownloadFailure> {
+    fetch_http(url, size, exact, Source::Companion, &AtomicBool::new(false), sink)
+}
+
+#[cfg(windows)]
 fn fetch_http(
     initial_url: &str,
     expected_size: u64,
     exact: bool,
-    repository: bool,
+    source: Source,
     cancel: &AtomicBool,
     sink: &mut impl FnMut(&[u8], u64) -> Result<(), DownloadFailure>,
 ) -> Result<u64, DownloadFailure> {
@@ -1768,10 +1779,11 @@ fn fetch_http(
         if cancel.load(AtomicOrdering::Relaxed) {
             return Err(DownloadFailure::Cancelled);
         }
-        let (host_name, path) = if repository {
-            parse_repository_url(&url)?
-        } else {
-            parse_allowed_download_url(&url)?
+        let (host_name, path) = match source {
+            Source::Modules => parse_repository_url(&url)?,
+            Source::Release => parse_allowed_download_url(&url)?,
+            Source::Companion if redirect == 0 => crate::companion::parse_url(&url)?,
+            Source::Companion => return Err(DownloadFailure::UntrustedRedirect),
         };
         unsafe {
             let agent = wide("QingToolbox");
@@ -1821,7 +1833,7 @@ fn fetch_http(
             {
                 return Err(DownloadFailure::SourceUnavailable);
             }
-            let headers = wide(if repository && host_name == "api.github.com" {
+            let headers = wide(if matches!(source, Source::Modules) && host_name == "api.github.com" {
                 "Accept: application/vnd.github.raw+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n"
             } else {
                 "Accept: application/octet-stream\r\n"

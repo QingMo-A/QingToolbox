@@ -251,6 +251,8 @@ struct SharedState {
     transfer: Option<TransferProgress>,
     last_completed: Option<String>,
     last_error: Option<String>,
+    outgoing_id: Option<String>,
+    outgoing_result: Option<Value>,
     receive_outcomes: VecDeque<ReceiveOutcome>,
 }
 
@@ -551,6 +553,8 @@ impl TransferEngine {
             })),
             "lastCompleted": state.last_completed,
             "lastError": state.last_error,
+            "outgoingId": state.outgoing_id,
+            "outgoingResult": state.outgoing_result,
         })
     }
 
@@ -594,8 +598,10 @@ impl TransferEngine {
             }
             "sendFile" => {
                 let path = required_string(payload, "path")?;
-                self.begin_send_file(&path)?;
-                Ok(self.snapshot())
+                let id = self.begin_send_file(&path)?;
+                let mut response = self.snapshot();
+                response["startedFileId"] = json!(id);
+                Ok(response)
             }
             "inspectFile" => {
                 let path = validate_existing_file(&required_string(payload, "path")?)?;
@@ -755,14 +761,15 @@ impl TransferEngine {
         Ok(())
     }
 
-    fn begin_send_file(self: &Arc<Self>, raw_path: &str) -> Result<(), TransferError> {
+    fn begin_send_file(self: &Arc<Self>, raw_path: &str) -> Result<String, TransferError> {
         let path = validate_existing_file(raw_path)?;
+        let id = unique_id();
         let session = {
             let mut state = lock_recover(&self.state);
             if state.session_state != SessionState::Connected {
                 return Err(TransferError::new("not_connected", "请先连接到设备。"));
             }
-            if state.transfer.is_some() {
+            if state.transfer.is_some() || state.incoming_file.is_some() {
                 return Err(TransferError::new("transfer_active", "已有文件正在传输。"));
             }
             let session = state
@@ -786,11 +793,13 @@ impl TransferEngine {
             });
             state.last_completed = None;
             state.last_error = None;
+            state.outgoing_id = Some(id.clone());
             session
         };
         let app = Arc::clone(self);
-        thread::spawn(move || send_file_worker(app, session, path));
-        Ok(())
+        let worker_id = id.clone();
+        thread::spawn(move || send_file_worker(app, session, path, worker_id));
+        Ok(id)
     }
 
     fn disconnect(&self) {
@@ -803,6 +812,7 @@ impl TransferEngine {
             state.incoming_connection = None;
             state.incoming_file = None;
             state.transfer = None;
+            Self::finish_outgoing(&mut state, Some("传输已取消。"));
             (session, connect_cancel)
         };
         if let Some(cancel) = connect_cancel {
@@ -921,6 +931,10 @@ impl TransferEngine {
         state.incoming_connection = None;
         state.incoming_file = None;
         state.transfer = None;
+        Self::finish_outgoing(
+            &mut state,
+            Some(error.as_deref().unwrap_or("设备连接已断开。")),
+        );
         if error.is_some() {
             state.last_error = error;
         }
@@ -939,9 +953,26 @@ impl TransferEngine {
         }
     }
 
+    fn finish_send(&self, id: &str, error: Option<String>) {
+        let mut state = lock_recover(&self.state);
+        if state.outgoing_id.as_deref() == Some(id) {
+            Self::clear_transfer_locked(&mut state, error);
+        }
+    }
+
     fn clear_transfer(&self, error: Option<String>) {
         let mut state = lock_recover(&self.state);
+        Self::clear_transfer_locked(&mut state, error);
+    }
+
+    fn clear_transfer_locked(state: &mut SharedState, error: Option<String>) {
         let finished = state.transfer.take();
+        if finished
+            .as_ref()
+            .is_some_and(|transfer| !transfer.receiving)
+        {
+            Self::finish_outgoing(state, error.as_deref());
+        }
         if finished.is_some() {
             diag::record(
                 if error.is_none() {
@@ -972,6 +1003,12 @@ impl TransferEngine {
         state.incoming_file = None;
         if let Some(error) = error {
             state.last_error = Some(error);
+        }
+    }
+
+    fn finish_outgoing(state: &mut SharedState, error: Option<&str>) {
+        if let Some(id) = state.outgoing_id.take() {
+            state.outgoing_result = Some(json!({ "id": id, "error": error }));
         }
     }
 
@@ -1537,21 +1574,37 @@ fn receive_bytes(
     result
 }
 
-fn send_file_worker(app: Arc<TransferEngine>, session: Arc<Session>, path: PathBuf) {
+fn send_file_worker(app: Arc<TransferEngine>, session: Arc<Session>, path: PathBuf, id: String) {
+    // Open and measure the same file handle before sending an offer. A file
+    // removed from disk while queued must not leave the receiver waiting.
+    let mut input = match File::open(&path) {
+        Ok(input) => input,
+        Err(error) => {
+            app.finish_send(&id, Some(format!("无法打开要发送的文件：{error}")));
+            return;
+        }
+    };
+    let total = match input.metadata() {
+        Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_FILE_BYTES => metadata.len(),
+        _ => {
+            app.finish_send(&id, Some("文件不可用或大小超出支持范围。".to_string()));
+            return;
+        }
+    };
     let name = path
         .file_name()
         .and_then(|value| value.to_str())
-        .unwrap_or("file")
-        .to_string();
-    let total = fs::metadata(&path)
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
+        .unwrap_or("file");
+    let fail_channel = |reason: String| {
+        app.clear_session_if(&session, Some(reason));
+        session.close();
+    };
     let offer = WireMessage::FileOffer(FileOfferWire {
-        name: name.clone(),
+        name: name.to_string(),
         size: total,
     });
     if send_wire(&session, &offer).is_err() {
-        app.clear_transfer(Some("无法发送文件请求。".to_string()));
+        fail_channel("无法发送文件请求。".to_string());
         return;
     }
     diag::record(
@@ -1562,22 +1615,30 @@ fn send_file_worker(app: Arc<TransferEngine>, session: Arc<Session>, path: PathB
         None,
         false,
     );
-    let accepted = wait_decision(
+    match wait_decision(
         &session.offer_response,
         &session.cancelled,
         DECISION_TIMEOUT,
-    )
-    .unwrap_or(false);
-    if !accepted {
-        diag::record(
-            L::Information,
-            E::TransferRejected,
-            R::None,
-            session.peer.device_id.as_deref(),
-            None,
-            false,
-        );
-        app.clear_transfer(Some("对方拒绝了文件。".to_string()));
+    ) {
+        Some(true) => {}
+        Some(false) => {
+            diag::record(
+                L::Information,
+                E::TransferRejected,
+                R::None,
+                session.peer.device_id.as_deref(),
+                None,
+                false,
+            );
+            app.finish_send(&id, Some("对方拒绝了文件。".to_string()));
+            return;
+        }
+        None => {
+            fail_channel("等待接收确认超时。".to_string());
+            return;
+        }
+    }
+    if session.cancelled.load(Ordering::Acquire) {
         return;
     }
     diag::record(
@@ -1588,53 +1649,52 @@ fn send_file_worker(app: Arc<TransferEngine>, session: Arc<Session>, path: PathB
         None,
         false,
     );
-    app.mark_transferring();
+    {
+        let mut state = lock_recover(&app.state);
+        if state.outgoing_id.as_deref() != Some(id.as_str()) {
+            return;
+        }
+        if let Some(transfer) = state.transfer.as_mut() {
+            transfer.total = total;
+            transfer.phase = TransferPhase::Transferring;
+        }
+    }
     let result = (|| -> Result<(), TransferError> {
-        let mut input = File::open(&path)
-            .map_err(|error| io_error("file_unavailable", "无法打开要发送的文件", error))?;
         let mut hash = Sha256::new();
         let mut completed = 0u64;
         let mut buffer = vec![0u8; NETWORK_BUFFER_BYTES];
-        loop {
+        while completed < total {
             if session.cancelled.load(Ordering::Acquire) {
                 return Err(TransferError::new("cancelled", "传输已取消。"));
             }
-            let read = input
-                .read(&mut buffer)
+            let count = (total - completed).min(buffer.len() as u64) as usize;
+            let chunk = &mut buffer[..count];
+            input
+                .read_exact(chunk)
                 .map_err(|error| io_error("transfer_failed", "读取发送文件失败", error))?;
-            if read == 0 {
-                break;
-            }
-            hash.update(&buffer[..read]);
-            {
-                let mut stream = lock_recover(&session.stream);
-                stream
-                    .write_all(&buffer[..read])
-                    .map_err(|error| io_error("transfer_failed", "发送文件数据失败", error))?;
-            }
-            completed += read as u64;
-            app.update_progress(&name, completed, total, false);
+            hash.update(&*chunk);
+            lock_recover(&session.stream)
+                .write_all(chunk)
+                .map_err(|error| io_error("transfer_failed", "发送文件数据失败", error))?;
+            completed += count as u64;
+            app.update_progress(name, completed, total, false);
         }
-        let digest = hex_lower(&hash.finalize());
-        send_wire(&session, &WireMessage::FileEnd(digest))
+        send_wire(&session, &WireMessage::FileEnd(hex_lower(&hash.finalize())))
             .map_err(|error| io_error("transfer_failed", "发送文件校验信息失败", error))?;
-        if !wait_decision(
-            &session.result_response,
-            &session.cancelled,
-            DECISION_TIMEOUT,
-        )
-        .unwrap_or(false)
-        {
-            return Err(TransferError::new(
-                "transfer_failed",
-                "接收设备未能保存文件。",
-            ));
-        }
         Ok(())
     })();
-    match result {
-        Ok(()) => app.clear_transfer(None),
-        Err(error) => app.clear_transfer(Some(error.message)),
+    if let Err(error) = result {
+        fail_channel(error.message);
+        return;
+    }
+    match wait_decision(
+        &session.result_response,
+        &session.cancelled,
+        DECISION_TIMEOUT,
+    ) {
+        Some(true) => app.finish_send(&id, None),
+        Some(false) => app.finish_send(&id, Some("接收设备未能保存文件。".to_string())),
+        None => fail_channel("等待文件接收结果超时。".to_string()),
     }
 }
 
@@ -2193,6 +2253,28 @@ mod tests {
             fs::read(phone.directory.join("pc-file.bin")).unwrap(),
             bytes
         );
+        // Keep the same connection through a rejected offer and another send.
+        // A queue must observe each result even when the next file has the same name.
+        let rejected = pc
+            .app
+            .invoke("sendFile", &json!({"path": outgoing.to_string_lossy()}))
+            .unwrap();
+        until(|| phone.app.snapshot()["incomingFile"]["name"] == "pc-file.bin");
+        phone.app.invoke("rejectIncomingFile", &json!({})).unwrap();
+        until(|| pc.app.snapshot()["outgoingResult"]["id"] == rejected["startedFileId"]);
+        assert!(pc.app.snapshot()["outgoingResult"]["error"].is_string());
+        let accepted = pc
+            .app
+            .invoke("sendFile", &json!({"path": outgoing.to_string_lossy()}))
+            .unwrap();
+        until(|| phone.app.snapshot()["incomingFile"]["name"] == "pc-file.bin");
+        phone
+            .app
+            .invoke("acceptIncomingFileDefault", &json!({}))
+            .unwrap();
+        until(|| pc.app.snapshot()["outgoingResult"]["id"] == accepted["startedFileId"]);
+        assert!(pc.app.snapshot()["outgoingResult"]["error"].is_null());
+        assert_eq!(pc.app.snapshot()["session"]["state"], "Connected");
         pc.app.invoke("setReceivePreferences", &json!({
             "defaultDirectory": pc.directory.to_string_lossy(), "useDefaultDirectory": true, "autoAccept": true,
         })).unwrap();

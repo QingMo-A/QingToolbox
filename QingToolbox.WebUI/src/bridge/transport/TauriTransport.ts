@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
+import { safeDescriptionUrl } from '../../modules/description'
 import { isRecord, type BridgeEvent, type BridgeRequest, type BridgeResponse } from '../../contracts/app'
 import type { Transport } from './Transport'
 import type { FontOption, HostUpdateSnapshot as TauriHostUpdateSnapshot, ModuleListPayload, ModuleRuntimeSnapshot, ModuleSummary, SessionLogSnapshot, SettingsSnapshot as TauriSettingsSnapshot, StartupRegistrationSnapshot } from './tauriTypes'
@@ -86,6 +87,11 @@ export class TauriTransport implements Transport {
         return appSnapshot(host, listed.payload.modules, runtime)
       }
       case 'app.openRepository': await invoke('open_project_repository'); return { opened: true }
+      case 'app.openExternalUrl': {
+        const url = safeDescriptionUrl(message.payload.url)
+        if (!url || Object.keys(message.payload).length !== 1) throw new Error('externalLinkInvalid: Only HTTP/HTTPS URLs without credentials are allowed.')
+        await invoke('open_external_url', { url }); return { opened: true }
+      }
       case 'modules.getSnapshot': return this.moduleSnapshot()
       case 'modules.import': return this.importModule()
       case 'modules.updateFromPicker': return this.updateModuleFromPicker(requiredString(message.payload.moduleId))
@@ -265,7 +271,7 @@ function toWebSettings(value: TauriSettingsSnapshot, startup?: StartupRegistrati
   const current = fonts.find(font => font.id === value.fontId) ?? defaultFont
   if (!fonts.some(font => font.id === defaultFont.id)) fonts.unshift(defaultFont)
   const registration = startup ?? { canConfigure: true, registered: value.launchAtLogin, canRepair: false, status: 'Unavailable', message: '无法读取登录启动注册状态。' }
-  return { generatedAt: new Date().toISOString(), checkHostUpdatesOnStartup: value.checkHostUpdatesOnStartup ?? true, checkModuleUpdatesOnStartup: value.checkModuleUpdatesOnStartup ?? true, hostUpdateIntervalMinutes: value.hostUpdateIntervalMinutes ?? 360, moduleUpdateIntervalMinutes: value.moduleUpdateIntervalMinutes ?? 60, appearancePresetId: value.appearancePresetId, themeMode: value.themeMode, font: current, fonts, language: { code, effectiveCode: code === 'en-US' ? 'en-US' : 'zh-CN', displayName: code === 'en-US' ? 'English' : '系统默认', options: [{ code: 'system', displayName: 'System', nativeName: '系统默认' }, { code: 'zh-CN', displayName: 'Chinese', nativeName: '简体中文' }, { code: 'en-US', displayName: 'English', nativeName: 'English' }] }, showLogsInSidebar: value.showLogsInSidebar, mainWindowCloseBehavior: value.closeBehavior === 'exit' ? 'ExitApplication' : value.closeBehavior === 'tray' ? 'MinimizeToNotificationArea' : 'Ask', windowWidth: value.windowWidth, windowHeight: value.windowHeight, startupFullscreen: value.startupFullscreen, infoPopupCorner: value.infoPopupCorner ?? 'rightTop', infoPopupAnimation: value.infoPopupAnimation ?? true, infoPopupDurationMs: value.infoPopupDurationMs ?? 380, infoPopupDismissSeconds: value.infoPopupDismissSeconds ?? 15, closeBehaviorMessage: '', launchAtLogin: value.launchAtLogin, canConfigureLaunchAtLogin: registration.canConfigure, canRepairStartup: registration.canRepair, startupPresentationMode: value.startupPresentation === 'tray' ? 'FloatingBadge' : value.startupPresentation === 'minimized' ? 'Minimized' : 'MainWindow', startupBackend: 'Tauri autostart', startupStatus: registration.status, startupMessage: registration.message }
+  return { generatedAt: new Date().toISOString(), checkHostUpdatesOnStartup: value.checkHostUpdatesOnStartup ?? true, checkModuleUpdatesOnStartup: value.checkModuleUpdatesOnStartup ?? true, hostUpdateIntervalMinutes: value.hostUpdateIntervalMinutes ?? 360, moduleUpdateIntervalMinutes: value.moduleUpdateIntervalMinutes ?? 60, appearancePresetId: value.appearancePresetId, themeMode: value.themeMode, font: current, fonts, language: { code, effectiveCode: code === 'en-US' ? 'en-US' : 'zh-CN', displayName: code === 'en-US' ? 'English' : '系统默认', options: [{ code: 'system', displayName: 'System', nativeName: '系统默认' }, { code: 'zh-CN', displayName: 'Chinese', nativeName: '简体中文' }, { code: 'en-US', displayName: 'English', nativeName: 'English' }] }, showLogsInSidebar: value.showLogsInSidebar, mainWindowCloseBehavior: value.closeBehavior === 'exit' ? 'ExitApplication' : value.closeBehavior === 'tray' ? 'MinimizeToNotificationArea' : 'Ask', windowWidth: value.windowWidth, windowHeight: value.windowHeight, startupFullscreen: value.startupFullscreen, infoPopupCorner: value.infoPopupCorner ?? 'rightTop', infoPopupAnimation: value.infoPopupAnimation ?? true, floatingBadgeSize: value.floatingBadgeSize ?? 60, infoPopupDurationMs: value.infoPopupDurationMs ?? 380, infoPopupDismissSeconds: value.infoPopupDismissSeconds ?? 15, closeBehaviorMessage: '', launchAtLogin: value.launchAtLogin, canConfigureLaunchAtLogin: registration.canConfigure, canRepairStartup: registration.canRepair, startupPresentationMode: value.startupPresentation === 'tray' ? 'FloatingBadge' : value.startupPresentation === 'minimized' ? 'Minimized' : 'MainWindow', startupBackend: 'Tauri autostart', startupStatus: registration.status, startupMessage: registration.message }
 }
 function toWebFont(font: FontOption): FontOption { return { id: font.id, source: font.source, displayName: font.displayName, familyName: font.familyName ?? null, resourceUrl: font.resourceUrl ?? null } }
 function closeBehaviorToRust(value: string) { return value === 'ExitApplication' ? 'exit' : value === 'MinimizeToNotificationArea' ? 'tray' : 'ask' }

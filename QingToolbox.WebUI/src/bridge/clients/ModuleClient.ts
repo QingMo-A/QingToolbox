@@ -4,6 +4,10 @@ import { isModuleImportPrompt, isModuleImportResult, isModuleManagementResult, i
 export class ModuleClient {
   constructor(private readonly requests: RequestClient) {}
   getSnapshot() { return this.requestSnapshot('modules.getSnapshot') }
+  async openExternalLink(url: string): Promise<void> {
+    const value = await this.requests.request<{ opened: boolean }>('app.openExternalUrl', { url })
+    if (value.opened !== true) throw new Error('External link open response validation failed.')
+  }
   async importModule(): Promise<ModuleImportResult | ModuleImportPrompt> {
     const value = await this.requests.request<unknown>('modules.import', {})
     if (!isModuleImportResult(value) && !isModuleImportPrompt(value)) throw new Error('Module import result validation failed.')

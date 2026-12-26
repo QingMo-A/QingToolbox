@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "host-module-dialog-capability",
+  "description": "Events for the host-owned module dialog renderer; each application command verifies the request/window binding.",
+  "windows": ["host-module-dialog-*"],
+  "permissions": ["core:event:default"]
+}

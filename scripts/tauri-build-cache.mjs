@@ -9,7 +9,9 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const [action, scope, expected] = process.argv.slice(2)
 const modules = {
   canary: 'qing.canary',
+  convert: 'qing.convert',
   launcher: 'qing.launcher',
+  liveactivity: 'qing.liveactivity',
   pdf: 'qing.pdf',
   texttools: 'qing.texttools',
   windowtopmost: 'qing.windowtopmost',
@@ -34,7 +36,7 @@ function fingerprint(paths, source) {
       if (source && (excluded.has(child.name) ||
         scope !== 'host' && path === inputs[0] && child.name === 'packages' ||
         name === 'QingToolbox.Tauri/src-tauri' && child.name === 'resources' ||
-        scope === 'host' && name === 'QingToolbox.Tauri' && child.name.startsWith('native-'))) continue
+        scope === 'host' && name === 'QingToolbox.Tauri' && (child.name.startsWith('native-') || child.name === 'player'))) continue
       visit(resolve(path, child.name))
     }
   }
@@ -49,7 +51,8 @@ if (scope !== 'host') {
   const sourceRoot = resolve(moduleSource(scope, root), '../..')
   inputs.push(resolve(sourceRoot, 'scripts/host-ui.mjs'), resolve(sourceRoot, 'scripts/host-ui.d.mts'), resolve(sourceRoot, 'scripts/build-module-ui.mjs'))
 }
-if (['launcher', 'pdf', 'texttools', 'windowtopmost', 'powerguard', 'screenpin'].includes(scope)) {
+if (['convert', 'liveactivity'].includes(scope)) inputs.push(resolve(moduleSource(scope, root), '../../scripts/module-licenses.mjs'))
+if (['convert', 'launcher', 'liveactivity', 'pdf', 'texttools', 'windowtopmost', 'powerguard', 'screenpin'].includes(scope)) {
   // Only the shared module entry's dependencies, not unrelated shell pages
   // and components (which must not force all modules to rebuild).
   const shared = 'QingToolbox.WebUI/src/design-system'

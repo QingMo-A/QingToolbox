@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "pdf-file-dialogs",
-  "description": "Only the Qing PDF module window may open native input/output file dialogs.",
+  "description": "Compatibility only for published Qing PDF versions using the old dialog plugin. New modules use the manifest-gated module_file_dialog API.",
   "windows": ["module-71696e672e706466"],
   "permissions": ["dialog:allow-open", "dialog:allow-save"]
 }

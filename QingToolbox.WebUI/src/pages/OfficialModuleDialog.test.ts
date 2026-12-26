@@ -50,6 +50,23 @@ describe('module import choices', () => {
 })
 
 describe('official module dialog', () => {
+  it('opens description links without selecting a module and preserves option keyboard selection', async () => {
+    invoke.mockResolvedValue([{ ...modules[0], description: { 'en-US': '[Repository](https://example.com/repo)/nDetails', 'zh-CN': '介绍' } }])
+    const openExternalLink = vi.fn().mockResolvedValue(undefined)
+    const pinia = createPinia(); setActivePinia(pinia)
+    const wrapper = mount(OfficialModuleDialog, { props: { open: true }, attachTo: document.body, global: { plugins: [pinia], provide: { moduleClient: { openExternalLink } } } })
+    wrappers.push(wrapper); await flushPromises()
+    const option = document.querySelector<HTMLElement>('[role="option"]')!
+    const link = option.querySelector<HTMLAnchorElement>('a')!
+    link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    link.click(); await flushPromises()
+    expect(openExternalLink).toHaveBeenCalledWith('https://example.com/repo')
+    expect(option.getAttribute('aria-selected')).toBe('false')
+    expect(document.querySelector<HTMLButtonElement>('.official-module-download')!.disabled).toBe(true)
+    option.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await flushPromises()
+    expect(option.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector<HTMLButtonElement>('.official-module-download')!.disabled).toBe(false)
+  })
   it('requires a selection and starts backend-owned download/install with only its id', async () => {
     invoke.mockImplementation(async command => command === 'get_official_modules' ? modules : snapshot())
     const { wrapper, store } = render(OfficialModuleDialog, { open: true })

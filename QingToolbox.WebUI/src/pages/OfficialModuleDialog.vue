@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import QModal from '../design-system/components/QModal.vue'
 import QButton from '../design-system/components/QButton.vue'
 import QIcon from '../design-system/components/QIcon.vue'
+import ModuleDescription from '../modules/ModuleDescription.vue'
 import type { OfficialModule } from '../contracts/moduleRepository'
 import { moduleRepositoryClient, repositoryError } from '../bridge/clients/ModuleRepositoryClient'
 import { useModuleRepositoryStore } from '../app/moduleRepositoryStore'
@@ -37,9 +38,11 @@ async function download() {
   catch (failure) { error.value = repositoryError(failure) }
 }
 function navigate(event: KeyboardEvent, index: number) {
+  if (event.target !== event.currentTarget) return
+  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selected.value = modules.value[index]?.canDownload ? modules.value[index].id : ''; return }
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
   event.preventDefault()
-  const options = [...(event.currentTarget as HTMLElement).parentElement!.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+  const options = [...(event.currentTarget as HTMLElement).parentElement!.querySelectorAll<HTMLElement>('[role="option"]')]
   const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length
   options[next]?.focus()
   const item = modules.value[next]
@@ -52,16 +55,16 @@ function navigate(event: KeyboardEvent, index: number) {
     <div v-if="loading" class="official-module-state" role="status"><span class="module-operation-spinner" />{{ t('modules.repository.loading') }}</div>
     <div v-else-if="error" class="official-module-error" role="alert"><QIcon name="statusWarning" /><p>{{ message(error) }}</p><QButton v-if="!modules.length" @click="load" :disabled="downloads.active">{{ t('modules.repository.retry') }}</QButton></div>
     <div v-if="!loading && modules.length" class="official-module-list" role="listbox" :aria-label="t('modules.repository.title')">
-      <button v-for="(module,index) in modules" :key="module.id" type="button" role="option" :aria-selected="selected === module.id" :aria-disabled="!module.canDownload"
+      <div v-for="(module,index) in modules" :key="module.id" tabindex="0" role="option" :aria-selected="selected === module.id" :aria-disabled="!module.canDownload"
         class="official-module-option" :class="{ 'is-selected': selected === module.id, 'is-unavailable': !module.canDownload }"
         @click="selected = module.canDownload ? module.id : ''" @keydown="navigate($event,index)">
         <span class="official-module-glyph"><QIcon name="modules" /></span>
         <span class="official-module-copy"><span class="official-module-name"><strong>{{ label(module.name) }}</strong><small v-if="module.version">v{{ module.version }}</small></span>
-          <span class="official-module-description">{{ label(module.description) }}</span>
+          <span class="official-module-description"><ModuleDescription :text="label(module.description)" /></span>
           <span class="official-module-meta">{{ module.id }}<template v-if="module.apiVersion"> · API {{ module.apiVersion }}</template><template v-if="module.size"> · {{ size(module.size) }}</template></span>
           <span v-if="module.unavailableReason" class="official-module-reason">{{ message(module.unavailableReason) }}</span>
         </span><span class="official-module-selection" aria-hidden="true"><QIcon v-if="selected === module.id" name="statusSuccess" /></span>
-      </button>
+      </div>
     </div>
     <div v-else-if="!loading && !error" class="official-module-state">{{ t('modules.repository.empty') }}</div>
     <p v-if="downloads.active" class="official-download-busy" role="status">{{ t('modules.repository.busy') }}</p>

@@ -1,0 +1,92 @@
+diff --git a/app/src/screen.c b/app/src/screen.c
+--- a/app/src/screen.c
++++ b/app/src/screen.c
+@@ -12,6 +12,7 @@
+ 
+ #define DISPLAY_MARGINS 96
++#include "quality.h"
+ 
+ #define DOWNCAST(SINK) container_of(SINK, struct sc_screen, frame_sink)
+ 
+ static void
+@@ -815,6 +816,7 @@
+     assert(is_windowed(screen));
++    qt_quality_menu(screen->window);
++    if (qt_title) SDL_SetWindowTitle(screen->window, "QingToolbox · 正在解码首帧");
+     set_aspect_ratio(screen, screen->content_size);
+     sc_screen_set_window_size(screen, window_size);
+     sc_sdl_set_window_position(screen->window, position);
+ 
+     if (screen->req.fullscreen) {
+@@ -1224,3 +1224,6 @@
+ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
++    if (!screen->window_shown && event->type < SDL_EVENT_USER) {
++        return true;
++    }
+     switch (event->type) {
+         case SC_EVENT_OPEN_WINDOW: {
+@@ -1247,5 +1247,9 @@
+                 LOGE("Frame update failed");
+                 return false;
+             }
++            if (qt_title) {
++                SDL_SetWindowTitle(screen->window, qt_title);
++                qt_present(screen->window);
++                SDL_free(qt_title);
++                qt_title = NULL;
++            }
+             return true;
+         }
+diff --git a/app/src/main.c b/app/src/main.c
+--- a/app/src/main.c
++++ b/app/src/main.c
+@@ -159,6 +159,8 @@
+     LocalFree(wargv);
+ 
+     int ret = main_scrcpy(wargc, argv_utf8);
++    extern int qt_quality_exit;
++    if (qt_quality_exit) ret = qt_quality_exit;
+ 
+     for (int i = 0; i < wargc; ++i) {
+         free(argv_utf8[i]);
+diff --git a/app/src/server.c b/app/src/server.c
+--- a/app/src/server.c
++++ b/app/src/server.c
+@@ -977,4 +977,7 @@
+-    bool ok = sc_adb_start_server(&server->intr, 0);
++    const char *verified = getenv("QING_VERIFIED_SERIAL");
++    bool reuse = verified && *verified && params->req_serial && !params->tcpip
++                 && !strcmp(verified, params->req_serial);
++    bool ok = reuse || sc_adb_start_server(&server->intr, 0);
+     if (!ok) {
+         LOGE("Could not start adb server");
+         goto error_connection_failed;
+@@ -995,4 +998,7 @@
+-    if (need_initial_serial) {
++    if (reuse) {
++        server->serial = strdup(params->req_serial);
++        if (!server->serial) goto error_connection_failed;
++    } else if (need_initial_serial) {
+         // At most one of the 3 following parameters may be set
+         assert(!!params->req_serial
+                + params->select_usb
+diff --git a/app/src/scrcpy.c b/app/src/scrcpy.c
+--- a/app/src/scrcpy.c
++++ b/app/src/scrcpy.c
+@@ -500,5 +500,9 @@
+     }
+ 
++    extern void qt_wait_begin(void);
++    if (options->window && getenv("QING_VIEW_PROFILE")) {
++        qt_wait_begin();
++    }
+     if (options->audio_playback) {
+         if (!SDL_Init(SDL_INIT_AUDIO)) {
+             LOGE("Could not initialize SDL audio: %s", SDL_GetError());
+@@ -1024,4 +1028,6 @@
+ end:
++    { extern void qt_wait_end(void);
++      qt_wait_end(); }
+     if (timeout_started) {
+         sc_timeout_stop(&s->timeout);
+     }

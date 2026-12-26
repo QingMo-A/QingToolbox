@@ -39,13 +39,17 @@ const showDiagnostics = computed(() => app.snapshot?.environmentKind === 'Develo
           <b class="q-sidebar-icon"><QIcon name="modules" /></b>
           <span>{{ t('navigation.modules') }}</span>
         </RouterLink>
+        <RouterLink to="/apps" :title="t('navigation.apps')" :aria-label="t('navigation.apps')">
+          <b class="q-sidebar-icon"><QIcon name="apps" /></b>
+          <span>{{ t('navigation.apps') }}</span>
+        </RouterLink>
         <RouterLink to="/devices" :title="t('navigation.devices')" :aria-label="t('navigation.devices')">
           <b class="q-sidebar-icon"><QIcon name="devices" /></b>
           <span>{{ t('navigation.devices') }}</span>
         </RouterLink>
-        <RouterLink to="/running" :title="t('navigation.running')" :aria-label="t('navigation.running')">
-          <b class="q-sidebar-icon"><QIcon name="running" /></b>
-          <span>{{ t('navigation.running') }}</span>
+        <RouterLink to="/island" :title="t('navigation.island')" :aria-label="t('navigation.island')">
+          <b class="q-sidebar-icon"><QIcon name="island" /></b>
+          <span>{{ t('navigation.island') }}</span>
         </RouterLink>
         <RouterLink v-if="showLogs" to="/logs" :title="t('navigation.logs')" :aria-label="t('navigation.logs')">
           <b class="q-sidebar-icon"><QIcon name="logs" /></b>

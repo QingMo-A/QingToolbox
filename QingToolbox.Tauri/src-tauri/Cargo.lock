@@ -2100,6 +2100,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-encoder"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f"
+
+[[package]]
 name = "js-sys"
 version = "0.3.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2929,16 +2935,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "qing-island"
+version = "0.1.16"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows",
+ "windows-core 0.61.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "qingtoolbox-tauri"
 version = "0.3.4-alpha"
 dependencies = [
+ "aes-gcm",
  "base64 0.22.1",
+ "cc",
  "getrandom 0.3.4",
+ "jpeg-encoder",
  "mdns-sd",
+ "png 0.17.16",
+ "qing-island",
  "serde",
  "serde_json",
  "sha2",
  "snow",
+ "socket2",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
@@ -2947,6 +2971,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "webview2-com",
  "windows-sys 0.60.2",
+ "winreg 0.55.0",
  "zip",
 ]
 
@@ -3264,9 +3289,9 @@ dependencies = [
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.228"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -3286,22 +3311,22 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.228"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "41d385c7d4ca58e59fc732af25c3983b67ac852c1a25000afe1175de458b67ad"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.228"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.4",
+ "syn 2.0.119",
 ]
 
 [[package]]

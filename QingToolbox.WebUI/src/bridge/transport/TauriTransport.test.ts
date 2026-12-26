@@ -66,6 +66,18 @@ describe('Tauri module action states', () => {
     expect(response.success).toBe(true)
     expect(invokeMock).toHaveBeenCalledWith('open_project_repository')
   })
+  it('opens description web URLs via the native browser command and blocks unsafe schemes', async () => {
+    const transport = new TauriTransport()
+    invokeMock.mockClear()
+    const good = await transport.request({ protocolVersion: 4, requestId: 'link', command: 'app.openExternalUrl', payload: { url: 'https://example.com/news' } })
+    expect(good.success).toBe(true)
+    expect(invokeMock).toHaveBeenCalledWith('open_external_url', { url: 'https://example.com/news' })
+    for (const url of ['file:///C:/app.exe', 'javascript:alert(1)', 'https://user:pass@example.com', 'https://example.com\0evil']) {
+      invokeMock.mockClear()
+      expect((await transport.request({ protocolVersion: 4, requestId: 'bad', command: 'app.openExternalUrl', payload: { url } })).success).toBe(false)
+      expect(invokeMock).not.toHaveBeenCalled()
+    }
+  })
   it('routes load, enable, disable, unload and delete to distinct host actions', async () => {
     for (const [command, native, extra] of [
       ['modules.load', 'start_module', {}],

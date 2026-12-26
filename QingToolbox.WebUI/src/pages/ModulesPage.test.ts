@@ -38,10 +38,11 @@ function page(module = item(), clientOverrides: Record<string, unknown> = {}, st
 }
 
 const cardLabels = (wrapper: ReturnType<typeof mount>) => wrapper.findAll('.wpf-module-card .module-actions .q-button').map(button => button.text())
+// The counts live on the state filters: label -> number of modules in that state.
 const summaryValues = (wrapper: ReturnType<typeof mount>) => Object.fromEntries(
-  wrapper.findAll('.wpf-module-summary article').map(article => [
-    article.get('label').text(),
-    Number(article.get('strong').text()),
+  wrapper.findAll('.filters button').map(button => [
+    button.get('span').text(),
+    Number(button.get('em').text()),
   ]),
 )
 const iconDataUrl = 'data:image/svg+xml;base64,PHN2Zy8+'
@@ -172,14 +173,13 @@ describe('ModulesPage lifecycle controls', () => {
     await wrapper.vm.$nextTick()
 
     expect(summaryValues(wrapper)).toEqual({
-      Total: 8,
-      Valid: 7,
-      Issues: 3,
-      'Not loaded': 2,
-      Loaded: 4,
+      All: 8,
       Running: 1,
+      'Not loaded': 2,
+      Issues: 3,
+      Invalid: 1,
     })
-    expect(wrapper.findAll('.wpf-module-summary label').map(label => label.text())).not.toContain('Failed')
+    expect(Object.keys(summaryValues(wrapper))).not.toContain('Failed')
   })
 
   it.each([
@@ -309,12 +309,12 @@ describe('ModulesPage lifecycle controls', () => {
     await wrapper.findAll('.module-card-actions .q-button').find(button => button.text() === 'Load')!.trigger('click')
     expect(client.load).toHaveBeenCalledTimes(1)
     expect(useModuleStore().modules[0].runtimeState).toBe('NotLoaded')
-    expect(summaryValues(wrapper)).toMatchObject({ 'Not loaded': 1, Loaded: 0, Running: 0 })
+    expect(summaryValues(wrapper)).toMatchObject({ 'Not loaded': 1, Running: 0 })
     expect(wrapper.text()).toContain('Loading…')
     resolve({ generatedAt: new Date().toISOString(), modules: [item({ runtimeState: 'Loaded', canLoad: false, canActivate: true })] })
     await flushPromises()
     expect(useModuleStore().modules[0].runtimeState).toBe('Loaded')
-    expect(summaryValues(wrapper)).toMatchObject({ 'Not loaded': 0, Loaded: 1, Running: 0 })
+    expect(summaryValues(wrapper)).toMatchObject({ 'Not loaded': 0, Running: 0 })
   })
 
   it('shows a fixed load-success animation only after the confirmed snapshot, then reveals the next actions', async () => {
@@ -359,9 +359,9 @@ describe('ModulesPage lifecycle controls', () => {
   })
 
   it.each([
-    ['activate', item({ runtimeState: 'Loaded', canLoad: false, canActivate: true }), item({ runtimeState: 'Running', canLoad: false, canActivate: false, canOpen: true }), 'Activate', { 'Not loaded': 0, Loaded: 0, Running: 1 }],
-    ['deactivate', item({ runtimeState: 'Running', canLoad: false, canDeactivate: true }), item({ runtimeState: 'Deactivated', canLoad: false, canActivate: true, canUnload: true }), 'Deactivate', { 'Not loaded': 0, Loaded: 1, Running: 0 }],
-    ['unload', item({ runtimeState: 'Deactivated', canLoad: false, canUnload: true }), item({ runtimeState: 'Unloaded', canLoad: true }), 'Unload', { 'Not loaded': 1, Loaded: 0, Running: 0 }],
+    ['activate', item({ runtimeState: 'Loaded', canLoad: false, canActivate: true }), item({ runtimeState: 'Running', canLoad: false, canActivate: false, canOpen: true }), 'Activate', { 'Not loaded': 0, Running: 1 }],
+    ['deactivate', item({ runtimeState: 'Running', canLoad: false, canDeactivate: true }), item({ runtimeState: 'Deactivated', canLoad: false, canActivate: true, canUnload: true }), 'Deactivate', { 'Not loaded': 0, Running: 0 }],
+    ['unload', item({ runtimeState: 'Deactivated', canLoad: false, canUnload: true }), item({ runtimeState: 'Unloaded', canLoad: true }), 'Unload', { 'Not loaded': 1, Running: 0 }],
   ] as const)('uses the complete host snapshot after %s', async (operation, before, after, label, expected) => {
     const result = { generatedAt: new Date().toISOString(), modules: [after] }
     const { wrapper } = page(before, { [operation]: vi.fn().mockResolvedValue(result) })
@@ -493,7 +493,7 @@ describe('ModulesPage lifecycle controls', () => {
     await wrapper.get('input[type="search"]').setValue('missing')
     expect(wrapper.text()).toContain('No modules found')
     await wrapper.get('input[type="search"]').setValue('Text')
-    await wrapper.findAll('.filters button').find(button => button.text() === 'Not loaded')!.trigger('click')
+    await wrapper.findAll('.filters button').find(button => button.get('span').text() === 'Not loaded')!.trigger('click')
     expect(store.searchQuery).toBe('Text')
     expect(store.stateFilter).toBe('notLoaded')
     expect(wrapper.text()).toContain('Text Tools')
@@ -558,7 +558,7 @@ describe('ModulesPage lifecycle controls', () => {
     expect(store.modules).toEqual([confirmed])
     expect(store.status).toBe('ready')
     expect(store.lastUpdatedAt).toBe(generatedAt)
-    expect(wrapper.get('[role="status"]').text()).toBe('Found 1 module.')
+    expect(wrapper.find('.wpf-status-strip').exists()).toBe(false)
     expect(useToastStore().message).toBe('Text Tools could not be loaded.')
     expect(getSnapshot).toHaveBeenCalledTimes(1)
   })
@@ -608,9 +608,9 @@ describe('ModulesPage lifecycle controls', () => {
     const module = item({ errorCount: 1, permissions: ['network'], errors: ['Host supplied issue'], startupAuthorizationState: 'Enabled', isStartupEnabled: true })
     const { wrapper } = page(module, {}, { language, effectiveLanguage })
     expect(wrapper.text()).toContain('模块'); expect(wrapper.text()).toContain('发现、浏览和查看工具箱模块。')
-    expect(wrapper.text()).toContain('总计'); expect(wrapper.text()).toContain('有效'); expect(wrapper.text()).toContain('未加载')
+    expect(wrapper.text()).toContain('未加载')
     expect(wrapper.get('input').attributes('placeholder')).toBe('搜索模块…')
-    expect(wrapper.findAll('.filters button').map(button => button.text())).toEqual(['全部','运行中','未加载','有问题','无效'])
+    expect(wrapper.findAll('.filters button > span').map(label => label.text())).toEqual(['全部','运行中','未加载','有问题','无效'])
     expect(wrapper.text()).toContain('随工具箱启动'); expect(wrapper.text()).toContain('1 个问题')
     await wrapper.get('.wpf-module-card').trigger('click')
     expect(wrapper.text()).not.toContain('模块操作'); expect(wrapper.text()).toContain('启动'); expect(wrapper.text()).toContain('模块信息')

@@ -11,13 +11,17 @@ const { currentLocale } = useLocalization()
 const app = useAppStore()
 const isDevelopment = computed(() => app.snapshot?.environmentKind === 'Development')
 const error = ref('')
+const switching = ref(false)
 const labels = computed(() => currentLocale.value === 'en-US'
   ? { floatingBadge: 'Floating window', minimize: 'Minimize', toggleMaximize: 'Maximize / Restore', close: 'Close' }
   : { floatingBadge: '切换到悬浮窗', minimize: '最小化', toggleMaximize: '最大化 / 还原', close: '关闭' })
 async function act(action: 'floatingBadge' | 'minimize' | 'toggleMaximize' | 'close' | 'drag') {
+  if (switching.value && action === 'floatingBadge') return
   error.value = ''
+  if (action === 'floatingBadge') switching.value = true
   try { await invoke('control_main_window', { action }) }
   catch { error.value = currentLocale.value === 'en-US' ? 'Window action failed' : '窗口操作失败，请重试' }
+  finally { switching.value = false }
 }
 function drag(event: MouseEvent) {
   if (event.button === 0 && event.detail < 2) void act('drag')
@@ -36,7 +40,7 @@ function drag(event: MouseEvent) {
     <div class="q-titlebar-actions">
       <button v-for="action in (['floatingBadge', 'minimize', 'toggleMaximize', 'close'] as const)"
         :key="action" type="button" :class="{ 'is-close': action === 'close' }"
-        :aria-label="labels[action]" :title="labels[action]" @click="act(action)">
+        :disabled="action === 'floatingBadge' && switching" :aria-label="labels[action]" :title="labels[action]" @click="act(action)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
           <g v-if="action === 'floatingBadge'"><rect x="4" y="4" width="16" height="16" rx="5"/><rect x="9" y="9" width="6" height="6" rx="2"/></g>
           <path v-else-if="action === 'minimize'" d="M5 12h14"/>

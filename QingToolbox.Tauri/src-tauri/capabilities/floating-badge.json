@@ -3,5 +3,5 @@
   "identifier": "floating-badge-capability",
   "description": "Core IPC for the restricted QingToolbox floating badge window.",
   "windows": ["floating-badge"],
-  "permissions": ["core:window:default"]
+  "permissions": ["core:window:default", "core:event:allow-listen", "core:event:allow-unlisten"]
 }

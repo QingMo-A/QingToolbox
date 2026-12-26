@@ -4,6 +4,7 @@ import type { ModuleSnapshot, ModuleSnapshotItem } from '../../contracts/modules
 import type { EffectiveLanguageCode, LanguageCode } from '../../contracts/settings'
 import { validUpdateInterval, type UpdateCheckPreferences } from '../../contracts/settings'
 import { projectRepositoryUrl } from '../../contracts/project'
+import { safeDescriptionUrl } from '../../modules/description'
 export class MockTransport implements Transport {
   readonly mode='Mock' as const; private readonly listeners=new Set<(event:BridgeEvent)=>void>(); private disposed=false
   private nonce:string|null=null;private sessionToken:string|null=null;private phase:'PreReady'|'ChallengeIssued'|'Activated'='PreReady'
@@ -49,6 +50,7 @@ export class MockTransport implements Transport {
     }
     if(message.command==='app.getSnapshot'){if(this.phase!=='Activated')return this.error(message,'BridgeNotActivated');return this.ok(message,snapshot)}
     if(message.command==='app.openRepository'){if(this.phase!=='Activated')return this.error(message,'BridgeNotActivated');if(Object.keys(message.payload).length)return this.error(message,'InvalidPayload');window.open(projectRepositoryUrl,'_blank','noopener,noreferrer');return this.ok(message,{opened:true})}
+    if(message.command==='app.openExternalUrl'){if(this.phase!=='Activated')return this.error(message,'BridgeNotActivated');const url=safeDescriptionUrl(message.payload.url);if(!url||Object.keys(message.payload).length!==1)return this.error(message,'externalLinkInvalid');window.open(url,'_blank','noopener,noreferrer');return this.ok(message,{opened:true})}
     if(message.command==='modules.getSnapshot'){if(this.phase!=='Activated')return this.error(message,'BridgeNotActivated');if(Object.keys(message.payload).length)return this.error(message,'InvalidPayload');return this.ok(message,this.moduleSnapshot())}
     if(message.command==='modules.import'){if(this.phase!=='Activated')return this.error(message,'BridgeNotActivated');if(Object.keys(message.payload).length)return this.error(message,'InvalidPayload');return this.ok(message,{disposition:'Cancelled',importedModuleId:null,snapshot:this.moduleSnapshot()})}
     if(message.command==='modules.openDirectory'||message.command==='modules.remove'){

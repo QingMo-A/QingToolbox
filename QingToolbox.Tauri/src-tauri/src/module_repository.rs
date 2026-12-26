@@ -215,7 +215,8 @@ impl RepositoryState {
     }
     pub fn finish_catalog(&mut self, result: Result<Vec<Candidate>>) -> Result<Vec<CatalogItem>> {
         self.loading = false;
-        let candidates = result?;
+        let mut candidates = result?;
+        candidates.retain(|c| !c.item.id.eq_ignore_ascii_case("qing.liveactivity"));
         let items = candidates.iter().map(|c| c.item.clone()).collect();
         self.candidates = candidates
             .into_iter()

@@ -3,6 +3,7 @@ import { createPinia } from 'pinia'
 import App from './app/App.vue'
 import FloatingBadge from './floating-badge/FloatingBadge.vue'
 import InfoPopupSurface from './info-popup/InfoPopupSurface.vue'
+import ModuleDialogSurface from './module-dialog/ModuleDialogSurface.vue'
 import { router } from './app/router'
 import { useAppStore } from './app/store'
 import { useModuleStore } from './app/moduleStore'
@@ -22,14 +23,19 @@ import { HostUpdateClient } from './bridge/clients/HostUpdateClient'
 import type { AppSnapshot } from './contracts/app'
 import './design-system/tokens/tokens.css'
 import './styles/main.css'
+import './styles/pages.css'
 import './design-system/tokens/appearancePresets.css'
 
 applyAppearancePreset(readAppearancePreset())
 
 const isFloatingBadge = new URL(window.location.href).searchParams.get('surface') === 'floating-badge'
 const isInfoPopup = new URL(window.location.href).searchParams.get('surface') === 'info-popup'
+const isModuleDialog = new URL(window.location.href).searchParams.get('surface') === 'module-dialog'
 
-if (isInfoPopup) {
+if (isModuleDialog) {
+  document.documentElement.classList.add('module-dialog-document')
+  createApp(ModuleDialogSurface).mount('#app')
+} else if (isInfoPopup) {
   document.documentElement.classList.add('info-popup-document')
   const theme = localStorage.getItem('qing.theme')
   document.documentElement.dataset.theme = theme === 'dark' || theme === 'light' ? theme : 'system'

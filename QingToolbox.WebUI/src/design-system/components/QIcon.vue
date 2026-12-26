@@ -4,7 +4,9 @@ import { computed } from 'vue'
 type QIconName =
   | 'home'
   | 'modules'
+  | 'apps'
   | 'devices'
+  | 'island'
   | 'desktopDevice'
   | 'phoneDevice'
   | 'running'
@@ -27,6 +29,10 @@ type QIconName =
   | 'folder'
   | 'edit'
   | 'remove'
+  | 'window'
+  | 'power'
+  | 'arrowRight'
+  | 'plus'
 
 const props = defineProps<{ name: QIconName; size?: number }>()
 
@@ -66,7 +72,18 @@ const fluentGlyph = computed(() => fluentGlyphs[props.name])
     aria-hidden="true"
     focusable="false"
   >
-    <template v-if="name === 'desktopDevice'">
+    <template v-if="name === 'apps'">
+      <rect x="2" y="2" width="6" height="6" rx="1.5" />
+      <rect x="2" y="12" width="6" height="6" rx="1.5" />
+      <rect x="12" y="12" width="6" height="6" rx="1.5" />
+      <path d="M15 2v6m-3-3h6" />
+    </template>
+    <template v-else-if="name === 'island'">
+      <rect x="1" y="5" width="18" height="10" rx="5" />
+      <circle cx="6" cy="10" r="1.2" fill="currentColor" />
+      <path d="M11 10h4" />
+    </template>
+    <template v-else-if="name === 'desktopDevice'">
       <rect x="2.5" y="3.5" width="15" height="10.5" rx="1.5" />
       <path d="M10 14v2.5M6.5 16.5h7" />
     </template>
@@ -131,5 +148,33 @@ const fluentGlyph = computed(() => fluentGlyphs[props.name])
       <path d="M8 3.8h4l.7 2.4H7.3z" />
       <path d="m6.2 6.2.7 10h6.2l.7-10M8.5 9v4.6M11.5 9v4.6" />
     </template>
+    <template v-else-if="name === 'window'">
+      <rect x="2.5" y="3.5" width="15" height="13" rx="2" />
+      <path d="M2.5 7.3h15M5.2 5.4h.1M7.4 5.4h.1" />
+    </template>
+    <template v-else-if="name === 'power'">
+      <path d="M10 2.8v6.4" />
+      <path d="M6.2 5.2a6 6 0 1 0 7.6 0" />
+    </template>
+    <template v-else-if="name === 'arrowRight'">
+      <path d="M4 10h12M11.5 5.5 16 10l-4.5 4.5" />
+    </template>
+    <template v-else-if="name === 'plus'">
+      <path d="M10 4v12M4 10h12" />
+    </template>
   </svg>
 </template>
+
+<style scoped>
+/* A shared icon must not depend on the host sidebar stylesheet. */
+.q-fluent-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets";
+  font-weight: 400;
+  line-height: 1;
+  opacity: 1 !important;
+  pointer-events: none;
+}
+</style>

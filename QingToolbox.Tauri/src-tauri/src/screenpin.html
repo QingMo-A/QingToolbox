@@ -1,16 +1,138 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Screen Pin __TITLE__</title>
 <style>
-*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;user-select:none}img{display:block;width:100%;height:100%;object-fit:fill;-webkit-user-drag:none}.tools{position:fixed;top:6px;right:6px;display:flex;gap:4px;padding:4px;border-radius:8px;background:#13253ad9;opacity:0;transition:opacity .15s}body:hover .tools,.tools:focus-within{opacity:1}button{border:0;border-radius:4px;padding:5px 7px;background:transparent;color:white;cursor:pointer}button:hover{background:#ffffff30}.grip{position:fixed;right:0;bottom:0;width:20px;height:20px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 60%,#2563eb 62%,#fff 68%,#2563eb 74%)}#error{position:fixed;bottom:0;left:0;color:white;background:#b42335;font:12px sans-serif}#menu{position:fixed;background:#13253af5;border-radius:8px;padding:5px;z-index:5}#menu button{display:block;width:100%;text-align:left}
-</style></head><body><img id="image" src="__IMAGE__" alt="贴图" draggable="false"><div class="tools"><button data-action="topmost" title="切换置顶">置顶 ✓</button><button data-action="aspect" title="切换缩放模式">等比例</button><button data-action="copy" title="复制图片">复制</button><button data-action="close" title="关闭">×</button></div><div class="grip" aria-label="缩放"></div><div id="error" role="alert"></div><div id="menu" hidden><button data-action="topmost">切换置顶</button><button data-action="aspect">切换等比例 / 自由缩放</button><button data-action="copy">复制图片</button><button data-action="close">关闭</button></div>
+/* The pin is content first: chrome only appears under the pointer, and every
+   control sits on frosted glass so it reads over any screenshot. */
+:root{--accent:#4c8dff;--glass:rgba(16,19,28,.72);--line:rgba(255,255,255,.14);--ink:#f4f7ff;--ink-2:rgba(244,247,255,.68);--spring:cubic-bezier(.34,1.5,.64,1);color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;user-select:none;font:12px/1.25 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif}
+img{display:block;width:100%;height:100%;object-fit:fill;-webkit-user-drag:none;transition:opacity .18s ease;animation:enter .34s cubic-bezier(.2,.8,.2,1)}
+body::after{content:"";position:fixed;inset:0;z-index:2;pointer-events:none;transition:box-shadow .18s ease}
+body:hover::after{box-shadow:inset 0 0 0 1px rgba(255,255,255,.55),inset 0 0 0 2px rgba(76,141,255,.9)}
+.shutter{position:fixed;inset:0;z-index:6;pointer-events:none;background:#fff;opacity:0;animation:shutter .5s ease-out}
+.i{width:16px;height:16px;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.glass{border:1px solid var(--line);background:var(--glass);-webkit-backdrop-filter:blur(14px) saturate(1.5);backdrop-filter:blur(14px) saturate(1.5);box-shadow:0 10px 26px -8px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.08)}
+.tools{position:fixed;top:8px;right:8px;z-index:3;display:flex;align-items:center;gap:2px;padding:3px;border-radius:12px;opacity:0;transform:translateY(-6px) scale(.96);transform-origin:top right;pointer-events:none;transition:opacity .16s ease,transform .24s var(--spring)}
+body:hover .tools,.tools:focus-within{opacity:1;transform:none;pointer-events:auto}
+.tools button{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:9px;background:transparent;color:var(--ink-2);cursor:pointer;transition:background-color .14s,color .14s,transform .14s}
+.tools button:hover{background:rgba(255,255,255,.13);color:var(--ink)}
+.tools button:active{transform:scale(.88)}
+.tools button[aria-pressed="true"]{color:#a9c8ff;background:rgba(76,141,255,.2)}
+.tools button.done{color:#fff;background:#2fb47a}
+.tools button.danger:hover{color:#fff;background:#e5484d}
+.tools .sep{width:1px;height:16px;margin:0 3px;background:var(--line)}
+.hud{position:fixed;left:8px;bottom:8px;z-index:3;padding:4px 10px;border-radius:999px;color:var(--ink);font:600 11px/1.3 "Cascadia Mono","Cascadia Code",Consolas,monospace;white-space:nowrap;opacity:0;transform:translateY(4px);pointer-events:none;transition:opacity .16s ease,transform .2s var(--spring)}
+body:hover .hud,.hud.live{opacity:1;transform:none}
+.grip{position:fixed;right:0;bottom:0;z-index:3;width:22px;height:22px;cursor:nwse-resize;opacity:0;transition:opacity .16s ease}
+.grip svg{position:absolute;right:4px;bottom:4px;width:12px;height:12px;fill:none;stroke:#fff;stroke-width:1.7;stroke-linecap:round;filter:drop-shadow(0 0 1px rgba(0,0,0,.95)) drop-shadow(0 1px 2px rgba(0,0,0,.5))}
+body:hover .grip,.grip.active{opacity:1}
+.toast{position:fixed;left:50%;top:50%;z-index:5;display:flex;align-items:center;gap:7px;max-width:calc(100% - 16px);padding:7px 13px;border-radius:999px;color:var(--ink);font-weight:600;white-space:nowrap;opacity:0;transform:translate(-50%,-50%) scale(.9);pointer-events:none}
+.toast span{overflow:hidden;text-overflow:ellipsis}
+.toast.ok .i{color:#4ade9a}
+.toast.error{background:rgba(190,38,58,.92)}
+.toast.show{animation:toast 1.5s cubic-bezier(.2,.8,.2,1) forwards}
+#menu{position:fixed;z-index:4;min-width:196px;padding:5px;border-radius:12px;background:rgba(16,19,28,.88);transform-origin:top left;animation:pop .17s var(--spring)}
+#menu[hidden]{display:none}
+#menu button{display:flex;align-items:center;gap:10px;width:100%;padding:7px 9px;border:0;border-radius:8px;background:transparent;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+#menu button:hover,#menu button:focus-visible{background:var(--accent);outline:none}
+#menu button.danger:hover{background:#e5484d}
+#menu kbd,#menu .check{margin-left:auto;color:var(--ink-2);font:10.5px "Cascadia Mono",Consolas,monospace}
+#menu .check{opacity:0;color:#a9c8ff}
+#menu [aria-checked="true"] .check{opacity:1}
+#menu button:hover kbd,#menu button:hover .check{color:#fff}
+#menu hr{height:1px;margin:4px 7px;border:0;background:var(--line)}
+@keyframes enter{from{opacity:.35;transform:scale(.97)}}
+@keyframes shutter{0%{opacity:.6}100%{opacity:0}}
+@keyframes pop{from{opacity:0;transform:scale(.92)}}
+@keyframes toast{0%{opacity:0;transform:translate(-50%,-50%) scale(.85)}12%{opacity:1;transform:translate(-50%,-50%) scale(1)}78%{opacity:1;transform:translate(-50%,-50%) scale(1)}100%{opacity:0;transform:translate(-50%,-50%) scale(.96)}}
+/* Small pins keep the essentials; everything else stays in the right-click menu. */
+@media (max-width:250px){.tools [data-action="opacity"],.tools [data-action="aspect"],.tools .sep{display:none}body:hover .hud:not(.live){opacity:0}.hud{padding:3px 8px;font-size:10px}}
+@media (max-width:150px),(max-height:84px){.tools{top:4px;right:4px;padding:2px;border-radius:9px}.tools button{width:22px;height:22px;border-radius:7px}.tools .i{width:13px;height:13px}.hud{display:none}}
+@media (max-width:112px){.tools [data-action="topmost"],.tools [data-action="copy"]{display:none}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-pin" viewBox="0 0 24 24"><path d="M14.5 3.5l6 6M16.5 5.5l-5 4.5-4.5-.5-2 2 7 7 2-2-.5-4.5 4.5-5M8.5 15.5l-5 5"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><path d="M7.5 11V8a4.5 4.5 0 0 1 9 0v3M5.5 11h13v9h-13zM12 14.5v2"/></symbol>
+<symbol id="i-unlock" viewBox="0 0 24 24"><path d="M7.5 11V8a4.5 4.5 0 0 1 8.7-1.6M5.5 11h13v9h-13zM12 14.5v2"/></symbol>
+<symbol id="i-drop" viewBox="0 0 24 24"><path d="M12 3.5s6 6.4 6 10.6a6 6 0 0 1-12 0c0-4.2 6-10.6 6-10.6z"/><path d="M12 20.1V8.5M12 12l3-3M12 16l4.6-4.6" stroke-width="1.4"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><path d="M8.5 8.5h11v12h-11zM5.5 15.5h-1v-12h11v1"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+<symbol id="i-zoom-in" viewBox="0 0 24 24"><path d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM20 20l-4.6-4.6M10.5 7.8v5.4M7.8 10.5h5.4"/></symbol>
+<symbol id="i-zoom-out" viewBox="0 0 24 24"><path d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM20 20l-4.6-4.6M7.8 10.5h5.4"/></symbol>
+<symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 8.5V4h4.5M20 8.5V4h-4.5M4 15.5V20h4.5M20 15.5V20h-4.5M9.5 9.5h5v5h-5z"/></symbol>
+</defs></svg>
+<img id="image" src="__IMAGE__" alt="贴图" draggable="false">
+<div class="tools glass" role="toolbar" aria-label="贴图工具"><button data-action="topmost" title="置顶（再次点击取消）" aria-pressed="true"><svg class="i"><use href="#i-pin"/></svg><span class="sr">置顶</span></button><button data-action="aspect" title="等比例 / 自由缩放" aria-pressed="true"><svg class="i"><use href="#i-lock"/></svg><span class="sr">等比例</span></button><button data-action="opacity" title="不透明度（Ctrl + 滚轮微调）" aria-pressed="false"><svg class="i"><use href="#i-drop"/></svg><span class="sr">不透明度</span></button><span class="sep"></span><button data-action="copy" title="复制图片（Ctrl + C）"><svg class="i"><use href="#i-copy"/></svg><span class="sr">复制</span></button><button data-action="close" class="danger" title="关闭（Esc）"><svg class="i"><use href="#i-close"/></svg><span class="sr">关闭</span></button></div>
+<div id="hud" class="hud glass" aria-hidden="true"></div>
+<div class="grip" aria-label="缩放"><svg viewBox="0 0 12 12"><path d="M11 3L3 11M11 7l-4 4M11 10.5l-.5.5"/></svg></div>
+<div id="toast" class="toast glass" role="status" aria-live="polite"><svg class="i"><use href="#i-check"/></svg><span></span></div>
+<div id="menu" class="glass" role="menu" hidden>
+<button data-action="topmost" role="menuitemcheckbox"><svg class="i"><use href="#i-pin"/></svg>置顶显示<span class="check">✓</span></button>
+<button data-action="aspect" role="menuitemcheckbox"><svg class="i"><use href="#i-lock"/></svg>等比例缩放<span class="check">✓</span></button>
+<button data-action="opacity" role="menuitem"><svg class="i"><use href="#i-drop"/></svg>切换不透明度<kbd>Ctrl+滚轮</kbd></button>
+<hr>
+<button data-action="zoom-in" role="menuitem"><svg class="i"><use href="#i-zoom-in"/></svg>放大<kbd>+ / 滚轮</kbd></button>
+<button data-action="zoom-out" role="menuitem"><svg class="i"><use href="#i-zoom-out"/></svg>缩小<kbd>-</kbd></button>
+<button data-action="zoom-reset" role="menuitem"><svg class="i"><use href="#i-fit"/></svg>原始大小<kbd>0</kbd></button>
+<hr>
+<button data-action="copy" role="menuitem"><svg class="i"><use href="#i-copy"/></svg>复制图片<kbd>Ctrl+C</kbd></button>
+<button data-action="close" role="menuitem" class="danger"><svg class="i"><use href="#i-close"/></svg>关闭贴图<kbd>Esc</kbd></button>
+</div>
+<div class="shutter" aria-hidden="true"></div>
 <script>
-const image=document.getElementById('image'),menu=document.getElementById('menu');let locked=true;
-const invoke=(action,extra={})=>window.__TAURI_INTERNALS__.invoke('control_screenpin_window',{action,...extra}).catch(e=>{document.getElementById('error').textContent=e.message||String(e);throw e});
-document.querySelectorAll('[data-action]').forEach(b=>b.onclick=async()=>{menu.hidden=true;try{const a=b.dataset.action;if(a==='aspect'){locked=!locked;document.querySelector('.tools [data-action="aspect"]').textContent=locked?'等比例':'自由';}else if(a==='topmost'){const v=await invoke('toggleTopmost');document.querySelector('.tools [data-action="topmost"]').textContent=v?'置顶 ✓':'置顶';}else await invoke(a);}catch{}});
-image.onpointerdown=e=>{if(e.button===0){menu.hidden=true;invoke('drag').catch(()=>{});}};
-document.oncontextmenu=e=>{e.preventDefault();menu.hidden=false;menu.style.left=Math.max(0,Math.min(e.clientX,innerWidth-menu.offsetWidth))+'px';menu.style.top=Math.max(0,Math.min(e.clientY,innerHeight-menu.offsetHeight))+'px';};
-document.onkeydown=e=>{if(e.key==='Escape')invoke('close').catch(()=>{});if(e.ctrlKey&&e.key.toLowerCase()==='c'){e.preventDefault();invoke('copy').catch(()=>{});}};
-const grip=document.querySelector('.grip');let resize=null,pending=null,sending=false;
+const $=s=>document.querySelector(s),$$=s=>document.querySelectorAll(s);
+const image=$('#image'),menu=$('#menu'),hud=$('#hud'),toast=$('#toast'),grip=$('.grip');
+let locked=true,topmost=true,opacity=1,hudTimer=0,copyTimer=0;
+const invoke=(action,extra={})=>window.__TAURI_INTERNALS__.invoke('control_screenpin_window',{action,...extra});
+$('.shutter').addEventListener('animationend',e=>e.target.remove());
+function notify(text,kind='ok',icon='check'){toast.className='toast glass '+kind;toast.querySelector('use').setAttribute('href','#i-'+icon);toast.querySelector('span').textContent=text;void toast.offsetWidth;toast.classList.add('show');}
+function fail(error){notify(error&&error.message||String(error),'error','close');}
+const natural=()=>({w:image.naturalWidth||innerWidth,h:image.naturalHeight||innerHeight});
+const sizeText=(w=innerWidth,h=innerHeight)=>`${Math.round(w)} × ${Math.round(h)}  ${Math.round(w/natural().w*100)}%`;
+function flashHud(text){hud.textContent=text;hud.classList.add('live');clearTimeout(hudTimer);hudTimer=setTimeout(()=>{hud.classList.remove('live');hud.textContent=sizeText();},1100);}
+addEventListener('resize',()=>{if(!hud.classList.contains('live'))hud.textContent=sizeText();});
+if(image.complete)hud.textContent=sizeText();else image.addEventListener('load',()=>{hud.textContent=sizeText();});
+function sync(){
+ for(const b of $$('[data-action="topmost"]'))b.setAttribute(b.closest('#menu')?'aria-checked':'aria-pressed',String(topmost));
+ for(const b of $$('[data-action="aspect"]'))b.setAttribute(b.closest('#menu')?'aria-checked':'aria-pressed',String(locked));
+ $('.tools [data-action="aspect"] .sr').textContent=locked?'等比例':'自由';
+ for(const u of $$('[data-action="aspect"] use'))u.setAttribute('href',locked?'#i-lock':'#i-unlock');
+ $('.tools [data-action="opacity"]').setAttribute('aria-pressed',String(opacity<1));
+ image.style.opacity=opacity;
+}
+// Resizes are coalesced: at most one request in flight, and only the latest
+// size is sent once it returns, so dragging never queues a backlog.
+let pending=null,sending=false;
 async function flush(){if(sending||!pending)return;sending=true;const size=pending;pending=null;try{await invoke('resize',size);}catch{}finally{sending=false;if(pending)flush();}}
-function update(e){if(!resize)return;let w=resize.w+(e.screenX-resize.x),h=resize.h+(e.screenY-resize.y);if(locked){w=Math.max(64,48*resize.r,Math.min(4096,4096*resize.r,w));h=w/resize.r;}pending={width:Math.round(Math.max(64,Math.min(4096,w))),height:Math.round(Math.max(48,Math.min(4096,h)))};flush();}
-grip.onpointerdown=e=>{if(e.button!==0)return;e.preventDefault();resize={x:e.screenX,y:e.screenY,w:innerWidth,h:innerHeight,r:image.naturalWidth/image.naturalHeight||innerWidth/innerHeight};grip.setPointerCapture(e.pointerId);};grip.onpointermove=update;grip.onpointerup=e=>{update(e);resize=null;};grip.onpointercancel=()=>{resize=null;};
+function requestSize(w,h){pending={width:Math.round(Math.max(64,Math.min(4096,w))),height:Math.round(Math.max(48,Math.min(4096,h)))};flashHud(sizeText(pending.width,pending.height));flush();}
+function zoomBy(factor){const n=natural(),r=n.w/n.h;let w=innerWidth*factor,h=innerHeight*factor;if(locked){w=Math.max(64,48*r,Math.min(4096,4096*r,w));h=w/r;}requestSize(w,h);}
+function setOpacity(value){opacity=Math.round(Math.min(1,Math.max(.2,value))*100)/100;sync();flashHud(`不透明度 ${Math.round(opacity*100)}%`);}
+const actions={
+ async topmost(){topmost=await invoke('toggleTopmost');sync();notify(topmost?'已置顶':'已取消置顶','ok','pin');},
+ aspect(){locked=!locked;sync();notify(locked?'等比例缩放':'自由缩放','ok',locked?'lock':'unlock');},
+ opacity(){const steps=[1,.85,.7,.5,.35];setOpacity(steps[(steps.indexOf(opacity)+1)%steps.length]);},
+ async copy(){await invoke('copy');const b=$('.tools [data-action="copy"]');b.classList.add('done');b.querySelector('use').setAttribute('href','#i-check');clearTimeout(copyTimer);copyTimer=setTimeout(()=>{b.classList.remove('done');b.querySelector('use').setAttribute('href','#i-copy');},1300);notify('已复制到剪贴板');},
+ close(){return invoke('close');},
+ 'zoom-in'(){zoomBy(1.1);},
+ 'zoom-out'(){zoomBy(1/1.1);},
+ 'zoom-reset'(){const n=natural();requestSize(n.w,n.h);}
+};
+function hideMenu(){menu.hidden=true;}
+$$('[data-action]').forEach(b=>b.onclick=async e=>{e.stopPropagation();hideMenu();try{await actions[b.dataset.action]();}catch(error){fail(error);}});
+image.onpointerdown=e=>{if(e.button===0){hideMenu();invoke('drag').catch(()=>{});}};
+document.addEventListener('pointerdown',e=>{if(!menu.hidden&&!menu.contains(e.target))hideMenu();},true);
+addEventListener('blur',hideMenu);
+document.oncontextmenu=e=>{e.preventDefault();sync();menu.hidden=false;menu.style.left=Math.max(4,Math.min(e.clientX,innerWidth-menu.offsetWidth-4))+'px';menu.style.top=Math.max(4,Math.min(e.clientY,innerHeight-menu.offsetHeight-4))+'px';};
+addEventListener('wheel',e=>{e.preventDefault();if(e.ctrlKey)setOpacity(opacity+(e.deltaY<0?.05:-.05));else zoomBy(e.deltaY<0?1.08:1/1.08);},{passive:false});
+document.onkeydown=e=>{const k=e.key.toLowerCase();
+ if(k==='escape'){if(!menu.hidden){hideMenu();return;}invoke('close').catch(fail);}
+ else if(e.ctrlKey&&k==='c'){e.preventDefault();actions.copy().catch(fail);}
+ else if(k==='+'||k==='='){zoomBy(1.1);}else if(k==='-'){zoomBy(1/1.1);}else if(k==='0'){actions['zoom-reset']();}};
+let resize=null;
+function update(e){if(!resize)return;let w=resize.w+(e.screenX-resize.x),h=resize.h+(e.screenY-resize.y);if(locked){w=Math.max(64,48*resize.r,Math.min(4096,4096*resize.r,w));h=w/resize.r;}requestSize(w,h);}
+grip.onpointerdown=e=>{if(e.button!==0)return;e.preventDefault();resize={x:e.screenX,y:e.screenY,w:innerWidth,h:innerHeight,r:image.naturalWidth/image.naturalHeight||innerWidth/innerHeight};grip.classList.add('active');grip.setPointerCapture(e.pointerId);};
+grip.onpointermove=update;grip.onpointerup=e=>{update(e);resize=null;grip.classList.remove('active');};grip.onpointercancel=()=>{resize=null;grip.classList.remove('active');};
+sync();
 </script></body></html>

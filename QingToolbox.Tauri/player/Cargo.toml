@@ -1,0 +1,29 @@
+[package]
+name = "qing-player"
+version = "0.1.3"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[[bin]]
+name = "QingPlayer"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = "=2.6.3"
+
+[dependencies]
+tauri = {version="=2.11.5",features=["custom-protocol"]}
+tauri-plugin-single-instance = "=2.4.3"
+rfd = {version="=0.16.0",default-features=false,features=["gtk3"]}
+winreg = "0.55"
+serde = {version="1",features=["derive"]}
+serde_json = "1"
+dunce = "1"
+windows = {version="=0.61.3",features=["Win32_UI_Shell","Win32_System_Com","Win32_Graphics_Gdi"]}
+jpeg-encoder = "=0.6.1"
+windows-sys = {version="=0.60.2",features=["Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Foundation"]}
+
+[profile.release]
+strip = true
+opt-level = 2

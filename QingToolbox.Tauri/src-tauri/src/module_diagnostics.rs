@@ -406,6 +406,8 @@ impl StderrCapture {
         }
         let level = if panicked {
             Level::Error
+        } else if self.module_id == "qing.launcher" && launcher_progress(&text) {
+            Level::Information
         } else {
             Level::Warning
         };
@@ -418,6 +420,24 @@ impl StderrCapture {
             &text,
         );
     }
+}
+
+fn launcher_progress(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    !["error", "failed", "warning", "denied", "timeout", "失败"].iter().any(|s| lower.contains(s))
+        && ["[desktop] discovered ", "[desktop] resolved Public desktop: ",
+            "[desktop] resolved User desktop: ", "[startup] desktop scanned items=",
+            "[startup] desktop snapshot applied revision=", "[startup] Everything query cache warmed:",
+            "[startup] Everything status=\"ready\"", "[startup] Everything status=\"indexing\"",
+            "[startup] icon cache warmed:"].iter().any(|s|line.starts_with(s))
+}
+
+#[test]
+fn only_known_launcher_progress_is_informational() {
+    assert!(launcher_progress("[startup] Everything status=\"ready\" elapsedMs=8"));
+    assert!(!launcher_progress("[startup] Everything status=\"failed\""));
+    assert!(!launcher_progress("[desktop] discovered 1 item but scan failed"));
+    assert!(!launcher_progress("unexpected stderr"));
 }
 
 pub(crate) fn capture_stderr(

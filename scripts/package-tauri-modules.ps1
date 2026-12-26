@@ -23,7 +23,9 @@ if (-not $outputRoot.StartsWith($artifactsPrefix, [StringComparison]::OrdinalIgn
 
 $moduleIds = @(
     'qing.canary',
+    'qing.convert',
     'qing.launcher',
+    'qing.liveactivity',
     'qing.pdf',
     'qing.texttools',
     'qing.windowtopmost',

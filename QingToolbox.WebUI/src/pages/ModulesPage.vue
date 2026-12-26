@@ -2,7 +2,7 @@
 import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { ModuleClient } from '../bridge/clients/ModuleClient'
 import { useAppStore } from '../app/store'
-import { useModuleStore, type ModuleFilter } from '../app/moduleStore'
+import { filterModules, useModuleStore, type ModuleFilter } from '../app/moduleStore'
 import { useModuleRepositoryStore } from '../app/moduleRepositoryStore'
 import type { ModuleImportPrompt, ModuleImportResult, ModuleSnapshotItem } from '../contracts/modules'
 import { useToastStore } from '../app/toastStore'
@@ -17,9 +17,7 @@ import QModalLabel from '../design-system/components/QModalLabel.vue'
 import QModuleImportMenu from '../design-system/components/QModuleImportMenu.vue'
 import OfficialModuleDialog from './OfficialModuleDialog.vue'
 import ModuleIcon from '../modules/ModuleIcon.vue'
-import {
-  summarizeModuleStates,
-} from '../modules/moduleStateSummary'
+import ModuleDescription from '../modules/ModuleDescription.vue'
 import { useLocalization } from '../localization/localization'
 import type { TranslationKey } from '../localization/messages/en-US'
 import {
@@ -424,7 +422,7 @@ watch(() => store.selectedModule && [store.selectedModule.version, store.selecte
   store.selectedModule.downloadStatus, store.selectedModule.canInstallVerifiedUpdate], () => {
   installConfirmationModuleId.value = null
 })
-const summary = computed(() => summarizeModuleStates(store.modules))
+const filterCounts = computed(() => Object.fromEntries(filterValues.map(filter => [filter, filterModules(store.modules, '', filter).length])) as Record<ModuleFilter, number>)
 const hasConfirmedSnapshot = computed(() => store.lastUpdatedAt !== null)
 const hostOperationsAvailable = computed(() => app.bridge === 'Connected' && store.status === 'ready' && repository.snapshot?.status !== 'Installing')
 const canRefresh = computed(() => app.bridge === 'Connected' && store.status !== 'loading' && !isImporting.value)
@@ -462,26 +460,18 @@ onBeforeUnmount(() => {
       <div><h1>{{ t('modules.page.title') }}</h1><p>{{ t('modules.page.description') }}</p></div>
       <div class="module-page-actions">
         <QModuleImportMenu :importing="isImporting" :disabled="!hostOperationsAvailable || repository.active" @local="importModule" @repository="repositoryOpen = true" />
-        <QButton class="module-refresh-button" variant="secondary" @click="refresh(true)" :disabled="!canRefresh"><QIcon name="refresh" /> {{ t(store.status === 'loading' ? 'modules.page.refreshing' : 'modules.page.refresh') }}</QButton>
+        <QButton class="module-refresh-button is-icon" variant="secondary" :class="{ 'is-spinning': store.status === 'loading' }" :title="t('modules.page.refreshIcon')" @click="refresh(true)" :disabled="!canRefresh"><QIcon name="refresh" /><span class="sr-only">{{ t(store.status === 'loading' ? 'modules.page.refreshing' : 'modules.page.refresh') }}</span></QButton>
       </div>
     </header>
-    <section class="wpf-status-strip" role="status" aria-live="polite">
+    <!-- Only something worth saying earns a line here; the counts live on the filters. -->
+    <section v-if="snapshotStatusMessage || store.status === 'loading' || store.status === 'error'" class="wpf-status-strip" role="status" aria-live="polite">
       <span v-if="snapshotStatusMessage">{{ snapshotStatusMessage }}</span>
       <span v-else-if="store.status === 'loading'">{{ t('modules.status.refreshing') }}</span>
-      <span v-else-if="store.status === 'error'">{{ t('modules.status.unavailable') }}</span>
-      <span v-else>{{ t(store.modules.length === 1 ? 'modules.status.foundOne' : 'modules.status.foundMany', { count: store.modules.length }) }}</span>
-    </section>
-    <section v-if="hasConfirmedSnapshot" class="wpf-module-summary">
-      <article><label>{{ t('modules.summary.total') }}</label><strong>{{ summary.total }}</strong></article>
-      <article><label>{{ t('modules.summary.valid') }}</label><strong class="success">{{ summary.valid }}</strong></article>
-      <article><label>{{ t('modules.summary.issues') }}</label><strong class="warning">{{ summary.issues }}</strong></article>
-      <article><label>{{ t('modules.summary.notLoaded') }}</label><strong class="accent">{{ summary.notLoaded }}</strong></article>
-      <article><label>{{ t('modules.summary.loaded') }}</label><strong class="info">{{ summary.loaded }}</strong></article>
-      <article><label>{{ t('modules.summary.running') }}</label><strong class="success">{{ summary.running }}</strong></article>
+      <span v-else>{{ t('modules.status.unavailable') }}</span>
     </section>
     <section class="wpf-module-tools">
       <label><span class="sr-only">{{ t('modules.search.label') }}</span><span class="wpf-search-icon"><QIcon name="search" /></span><input v-model="store.searchQuery" type="search" :placeholder="t('modules.search.placeholder')"></label>
-      <div class="filters" :aria-label="t('modules.filter.label')"><button v-for="filter in filterValues" :key="filter" :class="{ active: store.stateFilter === filter }" @click="store.stateFilter = filter">{{ t(moduleFilterLabelKey(filter)) }}</button></div>
+      <div class="filters" :aria-label="t('modules.filter.label')"><button v-for="filter in filterValues" :key="filter" :class="{ active: store.stateFilter === filter }" :aria-pressed="store.stateFilter === filter" @click="store.stateFilter = filter"><span>{{ t(moduleFilterLabelKey(filter)) }}</span><em v-if="hasConfirmedSnapshot">{{ filterCounts[filter] }}</em></button></div>
     </section>
     <div class="wpf-module-workspace" :class="{ 'has-selection': !!store.selectedModule }">
       <section class="wpf-module-list">
@@ -490,19 +480,22 @@ onBeforeUnmount(() => {
         <QEmptyState v-else-if="store.visibleModules.length === 0" :title="t(store.modules.length ? 'modules.empty.noResults' : 'modules.empty.noInstalled')" :description="t(store.modules.length ? 'modules.empty.searchHint' : 'modules.empty.importHint')"><QModuleImportMenu v-if="store.modules.length === 0" :importing="isImporting" :disabled="!hostOperationsAvailable || repository.active" @local="importModule" @repository="repositoryOpen = true" /></QEmptyState>
         <div v-else class="wpf-module-stack">
           <article v-for="module in store.visibleModules" :key="module.id" class="wpf-module-card" :class="{ selected: store.selectedModuleId === module.id }" tabindex="0" :aria-label="`${t('modules.card.details')}: ${module.displayName}`" @click="openDetailsFromCard($event, module.id)" @keydown.enter.self.prevent="openDetails(module.id)" @keydown.space.self.prevent="openDetails(module.id)">
-            <header>
-              <ModuleIcon :icon-data-url="module.iconDataUrl" :alt="module.displayName" :fallback="module.displayName" />
-              <div><h2>{{ module.displayName }} <small>v{{ module.version }}</small></h2></div>
-              <div class="module-card-badges">
-                <QBadge :tone="tone(module)">{{ runtimeLabel(module) }}</QBadge>
-                <QBadge v-if="module.startupAuthorizationState === 'Enabled'" tone="info">{{ t('modules.card.startsOnLaunch') }}</QBadge>
-                <QBadge v-else-if="module.startupAuthorizationState === 'ChangedNeedsConfirmation'" tone="warning">{{ t('modules.card.startupApprovalRequired') }}</QBadge>
-                <QBadge v-if="isVerifiedUpdate(module)" tone="success">{{ t('modules.update.verifiedBadge') }}</QBadge>
-                <QBadge v-else-if="module.updateStatus === 'UpdateAvailable'" tone="info">{{ t('modules.update.availableBadge') }}</QBadge>
+            <ModuleIcon :icon-data-url="module.iconDataUrl" :alt="module.displayName" :fallback="module.displayName" />
+            <div class="module-card-main">
+              <div class="module-card-title">
+                <h2>{{ module.displayName }} <small>v{{ module.version }}</small></h2>
+                <div class="module-card-badges">
+                  <QBadge :tone="tone(module)">{{ runtimeLabel(module) }}</QBadge>
+                  <QBadge v-if="module.errorCount" tone="warning">{{ issueLabel(module.errorCount) }}</QBadge>
+                  <QBadge v-if="module.startupAuthorizationState === 'Enabled'" tone="info">{{ t('modules.card.startsOnLaunch') }}</QBadge>
+                  <QBadge v-else-if="module.startupAuthorizationState === 'ChangedNeedsConfirmation'" tone="warning">{{ t('modules.card.startupApprovalRequired') }}</QBadge>
+                  <QBadge v-if="isVerifiedUpdate(module)" tone="success">{{ t('modules.update.verifiedBadge') }}</QBadge>
+                  <QBadge v-else-if="module.updateStatus === 'UpdateAvailable'" tone="info">{{ t('modules.update.availableBadge') }}</QBadge>
+                </div>
               </div>
-            </header>
-            <p>{{ module.displayDescription }}</p>
-            <p v-if="module.isExecutionBlocked" class="module-operation-blocked">{{ t('modules.card.operationsBlocked') }}</p>
+              <p class="module-card-description"><ModuleDescription :text="module.displayDescription" /></p>
+              <p v-if="module.isExecutionBlocked" class="module-operation-blocked">{{ t('modules.card.operationsBlocked') }}</p>
+            </div>
             <div class="module-actions module-card-actions">
               <div class="module-card-lifecycle-actions" :class="{ 'is-revealing': revealingLifecycleActions.has(module.id) }">
                 <span v-if="lifecycleSuccessOperations.has(module.id)" class="module-lifecycle-success" :class="{ 'is-unload': lifecycleSuccessOperations.get(module.id) === 'unload' }" aria-hidden="true">
@@ -516,15 +509,14 @@ onBeforeUnmount(() => {
                 </template>
               </div>
             </div>
-            <div class="module-card-meta"><span>{{ t('modules.card.runtime') }}: <strong>{{ runtimeLabel(module) }}</strong></span><span :class="{ issue: module.errorCount }">{{ issueLabel(module.errorCount) }}</span></div>
           </article>
         </div>
       </section>
       <aside v-if="store.selectedModule" class="wpf-module-details">
-        <button class="wpf-back" :aria-label="t('modules.details.back')" @click="store.selectedModuleId = null"><QIcon name="back" /></button>
+        <button class="wpf-back" :aria-label="t('modules.details.back')" :title="t('modules.details.back')" @click="store.selectedModuleId = null"><QIcon name="close" :size="16" /></button>
         <header><ModuleIcon :icon-data-url="store.selectedModule.iconDataUrl" :alt="store.selectedModule.displayName" :fallback="store.selectedModule.displayName" /><div><h2>{{ store.selectedModule.displayName }}</h2><small>v{{ store.selectedModule.version }}</small></div></header>
         <QBadge :tone="tone(store.selectedModule)">{{ runtimeLabel(store.selectedModule) }}</QBadge>
-        <p>{{ store.selectedModule.displayDescription }}</p>
+        <p><ModuleDescription :text="store.selectedModule.displayDescription" /></p>
         <p v-if="store.selectedModule.isExecutionBlocked" class="module-operation-blocked">{{ t('modules.card.operationsBlocked') }}</p>
         <section class="module-startup"><h3>{{ t('modules.details.startup') }}</h3><p>{{ t('modules.details.startupDescription') }}</p><div class="settings-switch-row"><div><strong>{{ t('modules.details.startWithToolbox') }}</strong><small>{{ t('modules.details.startupNextLaunch') }}</small></div><button class="q-switch" type="button" role="switch" :aria-checked="store.selectedModule.isStartupEnabled" :aria-busy="store.operations[store.selectedModule.id] === 'startupAuthorization'" :disabled="!hostOperationsAvailable || !store.selectedModule.canChangeStartupAuthorization || store.selectedModule.isStartupAuthorizationBusy || !!store.operations[store.selectedModule.id] || store.selectedModule.isBusy" @click="setStartupAuthorization(store.selectedModule, !store.selectedModule.isStartupEnabled)"><span /><em>{{ t(store.selectedModule.isStartupEnabled ? 'modules.startup.on' : 'modules.startup.off') }}</em></button></div><p class="module-startup-status">{{ startupMessage(store.selectedModule.startupAuthorizationState) }}</p></section>
         <div class="wpf-detail-divider" />

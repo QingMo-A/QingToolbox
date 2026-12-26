@@ -15,6 +15,10 @@ use std::{
 };
 
 use crate::device_diagnostics::{self as diag, Event as E, Level as L, Reason as R};
+use crate::device_commands;
+pub(crate) mod remote;
+pub(crate) mod desktop;
+pub(crate) mod clipboard;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use snow::{Builder, HandshakeState, TransportState};
@@ -75,6 +79,8 @@ pub struct DeviceBattery {
 #[serde(rename_all = "camelCase")]
 pub struct ForwardedNotification {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_device: Option<String>,
     pub device_name: String,
     pub app_name: String,
     pub title: String,
@@ -112,6 +118,10 @@ pub struct PairedDevice {
     // Local display metadata only; never used as the authenticated peer identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remark: Option<String>,
+    #[serde(default)]
+    pub auto_desktop: bool,
+    #[serde(default = "clipboard::default_enabled")]
+    pub clipboard_relay: bool,
     pub platform: String,
     pub relationship: Relationship,
 }
@@ -147,6 +157,8 @@ pub struct PairingSnapshot {
     pub batteries: Vec<DeviceBattery>,
     pub revocations: Vec<PairedDevice>,
     pub online: Vec<String>,
+    pub inbound: Vec<String>,
+    pub outbound: Vec<String>,
 }
 
 impl PairingSnapshot {
@@ -160,6 +172,8 @@ impl PairingSnapshot {
             batteries: vec![],
             revocations: vec![],
             online: vec![],
+            inbound: vec![],
+            outbound: vec![],
         }
     }
 }
@@ -181,10 +195,13 @@ struct PairState {
     last_ping: BTreeMap<String, Instant>,
     ping_inflight: BTreeMap<String, Instant>,
     last_authenticated: BTreeMap<String, Instant>,
+    last_inbound: BTreeMap<String, Instant>,
     reported_online: BTreeSet<String>,
     preferred_endpoints: BTreeMap<String, (SocketAddr, Instant)>,
     failed_endpoints: BTreeMap<(String, SocketAddr), Instant>,
-    endpoint_refresh_requested: bool,
+    endpoint_refresh_requested: BTreeSet<String>,
+    listen_port: u16,
+    reverse_routes: BTreeMap<String, SocketAddr>,
 }
 
 impl PairState {
@@ -242,6 +259,173 @@ pub struct PairingCore {
 }
 
 impl PairingCore {
+    pub(crate) fn set_listener_port(&self, port: u16) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).listen_port = port;
+    }
+
+    pub(crate) fn take_reverse_routes(&self) -> Vec<(PairedDevice, SocketAddr)> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut state.reverse_routes).into_iter().filter_map(|(key, addr)| {
+            state.records.get(&key).cloned().map(|peer| (peer, addr))
+        }).collect()
+    }
+
+    fn command_record(&self, key: &str, discovery_id: &str, platform: &str) -> Option<PairedDevice> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner()).records.get(key)
+            .filter(|record| record.discovery_id == discovery_id && record.platform == platform)
+            .cloned()
+    }
+
+    pub(crate) fn query_command(
+        &self, peer: OutboundPeer, key: &str, request: &device_commands::Request, stop: &AtomicBool,
+    ) -> Result<device_commands::Response, String> {
+        request.validate().map_err(str::to_owned)?;
+        let payload = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+        let (mut stream, mut transport) = self.connect_command(peer, key, stop, false)?;
+        write_encrypted(&mut stream, &mut transport, &payload)?;
+        let timeout = if matches!(request.method, device_commands::Method::OpenApp) {
+            Duration::from_secs(35)
+        } else { HANDSHAKE_TIMEOUT };
+        if matches!(request.method, device_commands::Method::LogsTail | device_commands::Method::LogsExport) {
+            let started = Instant::now();
+            let mut text = String::new();
+            for _ in 0..256 {
+                let remaining = Duration::from_secs(15).checked_sub(started.elapsed()).ok_or("读取设备日志超时")?;
+                let answer = read_command_response(&mut stream, &mut transport, timeout.min(remaining))?;
+                let Some(result) = answer.result.as_ref() else { return Ok(answer) };
+                text.push_str(result["chunk"].as_str().ok_or("日志分段无效")?);
+                if text.len() > 128 * 1024 { return Err("设备日志超出限制".into()); }
+                if !result["more"].as_bool().ok_or("日志分段缺少结束标记")? {
+                    return Ok(device_commands::Response::ok(serde_json::json!({"text":text})));
+                }
+            }
+            return Err("设备日志分段过多".into());
+        }
+        read_command_response(&mut stream, &mut transport, timeout)
+    }
+
+    pub(crate) fn install_apk(
+        &self, peer: OutboundPeer, key: &str, path: &Path, stop: &AtomicBool,
+    ) -> Result<device_commands::Response, String> {
+        let name = path.file_name().and_then(|name| name.to_str()).ok_or("APK 文件名无效。")?;
+        if !path.is_file() { return Err("找不到本地 APK 文件。".into()); }
+        let mut file = fs::File::open(path).map_err(|e| format!("无法打开本地 APK：{e}"))?;
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        if !metadata.is_file() { return Err("只能安装本地 APK 文件。".into()); }
+        let request = device_commands::ApkRequest::new(name, metadata.len())?;
+        let payload = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
+        let (mut stream, mut transport) = self.connect_command(peer, key, stop, true)?;
+        write_encrypted(&mut stream, &mut transport, &payload)?;
+        let ready = read_command_response(&mut stream, &mut transport, Duration::from_secs(65))?;
+        if ready.error.is_some() { return Ok(ready); }
+        if ready.result.as_ref().and_then(|v| v.get("ready")).and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err("手机未确认接收 APK。".into());
+        }
+        let mut left = request.apk_size;
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut plain = vec![0u8; device_commands::APK_CHUNK];
+        let mut encrypted = vec![0u8; device_commands::APK_CHUNK + 16];
+        while left > 0 {
+            if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
+                return Err("APK 发送已取消或超时。".into());
+            }
+            let length = left.min(plain.len() as u64) as usize;
+            file.read_exact(&mut plain[..length]).map_err(|e| format!("读取 APK 失败：{e}"))?;
+            let count = transport.write_message(&plain[..length], &mut encrypted)
+                .map_err(|_| "APK 数据加密失败。")?;
+            write_frame_bounded(&mut stream, &encrypted[..count], device_commands::APK_CHUNK + 16)?;
+            left -= length as u64;
+        }
+        // A reboot, disconnect or replacement of QingToolbox itself can interrupt result delivery.
+        let response = read_command_response(&mut stream, &mut transport, Duration::from_secs(185))
+            .unwrap_or_else(|_| device_commands::Response::error("install_result_unknown"));
+        if response.error.is_none() && response.result.as_ref()
+            .and_then(|v| v.get("installed")).and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err("手机返回了无效的安装结果。".into());
+        }
+        Ok(response)
+    }
+
+    fn connect_command(
+        &self, peer: OutboundPeer, key: &str, stop: &AtomicBool, android_only: bool,
+    ) -> Result<(TcpStream, TransportState), String> {
+        let peer = self.prioritize_peer(peer);
+        for address in peer.addresses.into_iter().take(8) {
+            if stop.load(Ordering::Acquire) { return Err("设备发现已关闭。".into()); }
+            let Ok(mut stream) = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) else { continue; };
+            configure_control_socket(&stream)?;
+            stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).map_err(|e| e.to_string())?;
+            stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT)).map_err(|e| e.to_string())?;
+            stream.write_all(device_commands::MARKER).map_err(|e| e.to_string())?;
+            let (handshake, remote) = handshake(&mut stream, &self.identity.private, &self.discovery_id,
+                &self.name, true, device_commands::PROLOGUE).map_err(|error| format!("设备指令连接失败（请确认两端版本均已更新）：{error}"))?;
+            let remote_key = hex(handshake.get_remote_static().ok_or("对端身份验证失败。")?);
+            if remote_key != key || remote.discovery_id != peer.discovery_id {
+                return Err("对端配对身份不匹配。".into());
+            }
+            let record = self.command_record(key, &remote.discovery_id, &remote.platform)
+                .ok_or("对端配对身份不匹配。")?;
+            if android_only && (record.platform != "android" || record.relationship != Relationship::Intimate) {
+                return Err("此操作只支持已设为亲密设备的 Android 手机。".into());
+            }
+            if stop.load(Ordering::Acquire) { return Err("设备发现已关闭。".into()); }
+            let transport = handshake.into_transport_mode().map_err(|e| e.to_string())?;
+            return Ok((stream, transport));
+        }
+        Err("设备指令端点暂不可用。".into())
+    }
+
+    pub(crate) fn accept_command(self: &Arc<Self>, stream: TcpStream, stop: Arc<AtomicBool>) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.active >= MAX_SESSIONS { return; }
+            state.active += 1;
+        }
+        let core = Arc::clone(self);
+        thread::spawn(move || {
+            let _ = core.serve_command(stream, &stop);
+            core.finish_session(Ok(()), None);
+        });
+    }
+
+    fn serve_command(&self, mut stream: TcpStream, stop: &AtomicBool) -> Result<(), String> {
+        configure_control_socket(&stream)?;
+        stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).map_err(|e| e.to_string())?;
+        stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT)).map_err(|e| e.to_string())?;
+        let (handshake, remote) = handshake(&mut stream, &self.identity.private, &self.discovery_id,
+            &self.name, false, device_commands::PROLOGUE)?;
+        let key = hex(handshake.get_remote_static().ok_or("对端身份验证失败。")?);
+        if self.command_record(&key, &remote.discovery_id, &remote.platform).is_none() {
+            return Err("设备尚未配对。".into());
+        }
+        let mut transport = handshake.into_transport_mode().map_err(|e| e.to_string())?;
+        let request = read_encrypted(&mut stream, &mut transport)?;
+        let record = self.command_record(&key, &remote.discovery_id, &remote.platform);
+        let response = if stop.load(Ordering::Acquire) || !record.as_ref().is_some_and(|record| record.relationship == Relationship::Intimate) {
+            device_commands::Response::error("permission_denied")
+        } else if request.starts_with(clipboard::HEADER) {
+            let peer = record.unwrap();
+            return clipboard::receive(&mut stream, &mut transport, &request, &peer, || {
+                !stop.load(Ordering::Acquire) && self.clipboard_allowed(&key)
+            });
+        } else if !self.records_file.as_deref().map(|file| file.with_file_name("allow-device-commands"))
+            .is_some_and(|path| device_commands::enabled(&path)) {
+            device_commands::Response::error("commands_disabled")
+        } else if [b"remote.desktop.v1", b"remote.desktop.v2", b"remote.desktop.v3"]
+            .iter().any(|v| request.as_slice() == *v) && remote.platform == "android" {
+            let record = record.unwrap();
+            return desktop::serve(&mut stream, &mut transport, &record, request[16] - b'0', || {
+                !stop.load(Ordering::Acquire) && self.command_record(&key,&remote.discovery_id,"android")
+                    .is_some_and(|p|p.relationship==Relationship::Intimate && (!record.auto_desktop || p.auto_desktop))
+                    && self.records_file.as_ref().is_some_and(|f|device_commands::enabled(&f.with_file_name("allow-device-commands")))
+            });
+        } else {
+            device_commands::respond(&request, &self.name)
+        };
+        if stop.load(Ordering::Acquire) { return Err("设备发现已关闭。".into()); }
+        let payload = serde_json::to_vec(&response).map_err(|e| e.to_string())?;
+        write_encrypted(&mut stream, &mut transport, &payload)
+    }
     pub fn new(profile: &Path, discovery_id: &str, name: &str) -> Result<Arc<Self>, String> {
         let directory = profile.join("Devices");
         fs::create_dir_all(&directory).map_err(|error| format!("无法创建设备数据目录：{error}"))?;
@@ -280,6 +464,52 @@ impl PairingCore {
             tombstones_file: None,
             state: Mutex::new(PairState::default()),
         })
+    }
+
+    /// Read only authenticated presence. Unlike snapshot(), this never
+    /// consumes a transition, copies messages or touches discovery.
+    pub fn island_values(&self) -> qing_island::DeviceValues {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        let mut names = Vec::new();
+        let mut phones = Vec::new();
+        let multiple_phones = state.records.values().filter(|p|
+            p.relationship == Relationship::Intimate && p.platform == "android"
+        ).take(2).count() > 1;
+        for (id, peer) in &state.records {
+            if !state.last_authenticated.get(id).is_some_and(|t| t.elapsed() < PRESENCE_TTL) {
+                continue;
+            }
+            let name = peer.remark.as_ref().unwrap_or(&peer.name);
+            let battery = state.batteries.get(id).filter(|b| {
+                peer.relationship == Relationship::Intimate && peer.platform == "android"
+                    && now.saturating_sub(b.received_at_ms) < 130_000
+            });
+            if let Some(b) = battery {
+                let value = format!("{}%{}", b.percent, if b.charging { " 充电中" } else { "" });
+                names.push(format!("{name} {value}"));
+                phones.push((name, value));
+            } else {
+                names.push(name.clone());
+            }
+        }
+        let mut metrics = qing_island::DeviceValues::default();
+        for (i, (name, value)) in phones.iter().take(16).enumerate() {
+            metrics.insert(format!("devices.phone.{i}.name"), Some((*name).clone()));
+            metrics.insert(format!("devices.phone.{i}.battery"), Some(value.clone()));
+        }
+        let battery = match phones.len() {
+            0 => None,
+            1 if !multiple_phones => Some(phones.remove(0).1),
+            _ => Some(phones.iter().map(|(name, v)| format!("{name} {v}")).collect::<Vec<_>>().join(" · ")),
+        };
+        metrics.insert("devices.clipboard".into(), clipboard::notice());
+        metrics.extend([
+            ("devices.online".into(), Some(names.len().to_string())),
+            ("devices.list".into(), Some(if names.is_empty() { "暂无在线设备".into() } else { names.join(" · ") })),
+            ("devices.battery".into(), battery),
+        ]);
+        metrics
     }
 
     pub fn snapshot(&self) -> PairingSnapshot {
@@ -322,8 +552,11 @@ impl PairingCore {
             paired: state.records.values().cloned().collect(),
             actions: state.actions.values().cloned().collect(),
             notices: state.notices.clone(),
-            batteries: state.batteries.values().cloned().collect(),
+            batteries: state.batteries.values().filter(|b| online.contains(&b.peer_id)).cloned().collect(),
             revocations: state.tombstones.values().cloned().collect(),
+            inbound: online.iter().filter(|id| state.last_inbound.get(*id).is_some_and(|t| t.elapsed() < PRESENCE_TTL)).cloned().collect(),
+            outbound: online.iter().filter(|id| state.preferred_endpoints.get(*id).is_some_and(|(addr, t)|
+                t.elapsed() < PRESENCE_TTL && !state.failed_endpoints.get(&((*id).clone(), *addr)).is_some_and(|fail| fail >= t))).cloned().collect(),
             online: online.into_iter().collect(),
         }
     }
@@ -342,9 +575,17 @@ impl PairingCore {
         peer
     }
 
-    pub fn take_endpoint_refresh_request(&self) -> bool {
+    pub fn take_endpoint_refresh_requests(&self) -> BTreeSet<String> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         std::mem::take(&mut state.endpoint_refresh_requested)
+    }
+
+    pub fn authenticated_times(&self) -> BTreeMap<String, Instant> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_authenticated
+            .clone()
     }
 
     pub fn take_notifications(&self) -> Vec<ForwardedNotification> {
@@ -525,6 +766,31 @@ impl PairingCore {
         });
     }
 
+    pub fn set_clipboard(&self, id: &str, enabled: bool) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = state.records.clone();
+        let peer = records.get_mut(id).filter(|p| p.relationship == Relationship::Intimate)
+            .ok_or("仅亲密设备可设置剪贴板互传")?;
+        peer.clipboard_relay = enabled;
+        self.persist(&records)?;
+        state.records = records;
+        Ok(())
+    }
+
+    pub fn set_auto_desktop(&self, peer_id: &str, enabled: bool) -> Result<(), String> {
+        if enabled && desktop::busy() { return Err("请先结束当前屏幕共享，再在电脑上开启自动授权。".into()); }
+        let mut state = self.state.lock().unwrap_or_else(|e|e.into_inner());
+        let mut records = state.records.clone();
+        let peer = records.get_mut(peer_id).ok_or("设备未配对。")?;
+        if peer.relationship != Relationship::Intimate || peer.platform != "android" {
+            return Err("仅限亲密 Android 设备。".into());
+        }
+        peer.auto_desktop = enabled;
+        self.persist(&records)?;
+        state.records = records;
+        Ok(())
+    }
+
     pub fn set_remark(&self, peer_id: &str, remark: &str) -> Result<(), String> {
         let remark = normalize_remark(remark)?;
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -580,6 +846,7 @@ impl PairingCore {
         }
         state.batteries.remove(peer_id);
         state.last_authenticated.remove(peer_id);
+        state.last_inbound.remove(peer_id);
         state.preferred_endpoints.remove(peer_id);
         state.failed_endpoints.retain(|(key, _), _| key != peer_id);
         state.last_ping.remove(peer_id);
@@ -649,7 +916,7 @@ impl PairingCore {
             let key = record.id.clone();
             if state.active >= MAX_SESSIONS || state.ping_inflight.contains_key(&key) {
                 diag::record(
-                    L::Warning,
+                    L::Information,
                     E::HeartbeatSkipped,
                     if state.active >= MAX_SESSIONS {
                         R::ChannelBusy
@@ -690,21 +957,21 @@ impl PairingCore {
             let result = core.connect_and_manage(peer, &key, DeviceAction::Ping, Arc::clone(&stop));
             if !stop.load(Ordering::Acquire) {
                 match &result {
-                    Ok(_) => diag::record(
+                    Ok(_) => diag::timed(
                         L::Information,
                         E::HandshakeSucceeded,
                         R::None,
                         Some(&key),
                         None,
-                        false,
+                        attempt.elapsed(),
                     ),
-                    Err(error) => diag::record(
+                    Err(error) => diag::timed(
                         L::Warning,
                         E::HandshakeFailed,
                         diag::failure_reason(error),
                         Some(&key),
                         None,
-                        false,
+                        attempt.elapsed(),
                     ),
                 }
             }
@@ -735,9 +1002,13 @@ impl PairingCore {
         state.last_ping.clear();
         state.ping_inflight.clear();
         state.last_authenticated.clear();
+        state.last_inbound.clear();
+        state.batteries.clear();
         state.preferred_endpoints.clear();
+        state.reverse_routes.clear();
+        state.listen_port = 0;
         state.failed_endpoints.clear();
-        state.endpoint_refresh_requested = false;
+        state.endpoint_refresh_requested.clear();
     }
 
     pub fn begin_outbound(
@@ -804,6 +1075,7 @@ impl PairingCore {
                 return Err("设备发现已关闭。".to_string());
             }
             if let Ok(mut stream) = TcpStream::connect_timeout(&address, HANDSHAKE_TIMEOUT) {
+                configure_control_socket(&stream)?;
                 stream
                     .set_write_timeout(Some(HANDSHAKE_TIMEOUT))
                     .map_err(|error| error.to_string())?;
@@ -838,9 +1110,19 @@ impl PairingCore {
                 Some(&endpoint),
                 true,
             );
+            let connect_started = Instant::now();
             match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
                 Ok(mut stream) => {
+                    diag::timed(
+                        L::Information,
+                        E::EndpointConnectSucceeded,
+                        R::None,
+                        Some(expected_key),
+                        Some(&endpoint),
+                        connect_started.elapsed(),
+                    );
                     let result = (|| {
+                        configure_control_socket(&stream)?;
                         stream
                             .set_write_timeout(Some(HANDSHAKE_TIMEOUT))
                             .map_err(|_| "设备连接超时设置失败。".to_string())?;
@@ -880,13 +1162,13 @@ impl PairingCore {
                     }
                 }
                 Err(error) => {
-                    diag::record(
+                    diag::timed(
                         L::Warning,
                         E::EndpointConnectFailed,
                         diag::network_failure_reason(&error),
                         Some(expected_key),
                         Some(&endpoint),
-                        true,
+                        connect_started.elapsed(),
                     );
                     self.state
                         .lock()
@@ -899,7 +1181,8 @@ impl PairingCore {
             self.state
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .endpoint_refresh_requested = true;
+                .endpoint_refresh_requested
+                .insert(expected_key.to_string());
         }
         if action == DeviceAction::Disconnect {
             return self.revoke_offline(expected_key);
@@ -915,14 +1198,20 @@ impl PairingCore {
         action: Option<DeviceAction>,
         stop: Arc<AtomicBool>,
     ) -> Result<(), String> {
+        let handshake_started_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         stream
             .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
             .map_err(|e| e.to_string())?;
         stream
             .set_write_timeout(Some(HANDSHAKE_TIMEOUT))
             .map_err(|e| e.to_string())?;
-        let remote_address = stream.peer_addr().ok();
+        let remote_address = stream.peer_addr().ok().map(|a| match a.ip() {
+            std::net::IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some() =>
+                SocketAddr::new(a.ip().to_canonical(), a.port()),
+            _ => a,
+        });
         let endpoint = remote_address.map(|address| address.to_string());
+        let secure_started = Instant::now();
         let (handshake, remote) = handshake(
             &mut stream,
             &self.identity.private,
@@ -932,13 +1221,13 @@ impl PairingCore {
             MANAGEMENT_PROLOGUE,
         )
         .map_err(|error| {
-            diag::record(
+            diag::timed(
                 L::Warning,
                 E::HandshakeTransportFailed,
                 diag::failure_reason(&error),
                 expected.map(|(_, key)| key),
                 endpoint.as_deref(),
-                true,
+                secure_started.elapsed(),
             );
             error
         })?;
@@ -958,6 +1247,14 @@ impl PairingCore {
         {
             return Err("对端配对身份不匹配。".to_string());
         }
+        diag::timed(
+            L::Information,
+            E::SecureHandshakeSucceeded,
+            R::None,
+            Some(&key),
+            endpoint.as_deref(),
+            secure_started.elapsed(),
+        );
         let mut transport = handshake
             .into_transport_mode()
             .map_err(|_| "加密设备会话无法启动。".to_string())?;
@@ -966,6 +1263,9 @@ impl PairingCore {
                 let action = action.ok_or("设备操作无效。")?;
                 let request = serde_json::to_vec(&ManagementRequest {
                     version: 1,
+                    listen_port: (action == DeviceAction::Ping)
+                        .then(|| self.state.lock().unwrap_or_else(|e|e.into_inner()).listen_port)
+                        .filter(|port| *port >= 1024),
                     action: action.wire_name().to_string(),
                     percent: None,
                     charging: None,
@@ -976,6 +1276,7 @@ impl PairingCore {
                 })
                 .map_err(|e| e.to_string())?;
                 write_encrypted(&mut stream, &mut transport, &request)?;
+                let ack_started = Instant::now();
                 let answer = read_encrypted_timeout(
                     &mut stream,
                     &mut transport,
@@ -986,13 +1287,13 @@ impl PairingCore {
                     },
                 )
                 .map_err(|error| {
-                    diag::record(
+                    diag::timed(
                         L::Warning,
                         E::ManagementAckFailed,
                         diag::failure_reason(&error),
                         Some(&key),
                         endpoint.as_deref(),
-                        true,
+                        ack_started.elapsed(),
                     );
                     error
                 })?;
@@ -1000,6 +1301,14 @@ impl PairingCore {
                     if answer != b"D" {
                         return Err("设备在线验证失败。".to_string());
                     }
+                    diag::timed(
+                        L::Information,
+                        E::ManagementAckReceived,
+                        R::None,
+                        Some(&key),
+                        endpoint.as_deref(),
+                        ack_started.elapsed(),
+                    );
                     if action == DeviceAction::DisconnectNotice {
                         self.clear_tombstone(&key)?;
                     }
@@ -1055,6 +1364,13 @@ impl PairingCore {
                 }
                 if request.action == "ping" {
                     write_encrypted(&mut stream, &mut transport, b"D")?;
+                    if let (Some(mut addr), Some(port)) = (remote_address, request.listen_port.filter(|p| *p >= 1024)) {
+                        addr.set_port(port);
+                        let mut state = self.state.lock().unwrap_or_else(|e|e.into_inner());
+                        if !stop.load(Ordering::Acquire) && state.records.contains_key(&key) {
+                            state.reverse_routes.insert(key.clone(), addr);
+                        }
+                    }
                     return Ok(());
                 }
                 if request.action == "battery" {
@@ -1131,6 +1447,7 @@ impl PairingCore {
                         request.message_id.as_deref(),
                         ForwardedNotification {
                             id: random_id()?,
+                            source_device: Some(crate::notification_rules::device(&key)),
                             device_name: record.name,
                             app_name,
                             title,
@@ -1203,7 +1520,18 @@ impl PairingCore {
                         );
                     }
                 }
-                state.last_authenticated.insert(key, Instant::now());
+                if initiator {
+                    state.endpoint_refresh_requested.remove(&key);
+                } else {
+                    state.last_inbound.insert(key.clone(), Instant::now());
+                }
+                let now = Instant::now();
+                if state.last_authenticated.get(&key).is_some_and(|t| t.elapsed() >= PRESENCE_TTL)
+                    && state.batteries.get(&key).is_some_and(|b| b.received_at_ms < handshake_started_ms)
+                {
+                    state.batteries.remove(&key);
+                }
+                state.last_authenticated.insert(key, now);
             }
         }
         result
@@ -1240,6 +1568,7 @@ impl PairingCore {
                 state.records.get_mut(peer_id).unwrap().relationship = Relationship::Intimate;
             }
             DeviceAction::Demote => {
+                state.records.get_mut(peer_id).unwrap().auto_desktop = false;
                 state.records.get_mut(peer_id).unwrap().relationship = Relationship::Connected;
             }
             DeviceAction::Disconnect | DeviceAction::DisconnectNotice | DeviceAction::Ping => {
@@ -1304,6 +1633,7 @@ impl PairingCore {
         }
         state.batteries.remove(peer_id);
         state.last_authenticated.remove(peer_id);
+        state.last_inbound.remove(peer_id);
         state.preferred_endpoints.remove(peer_id);
         state.failed_endpoints.retain(|(key, _), _| key != peer_id);
         state.last_ping.remove(peer_id);
@@ -1397,6 +1727,8 @@ impl PairingCore {
             discovery_id: remote.discovery_id,
             name: remote.name,
             remark: None,
+            auto_desktop: false,
+            clipboard_relay: true,
             platform: remote.platform,
             relationship: Relationship::Connected,
         })
@@ -1534,6 +1866,8 @@ struct PairHello {
 #[serde(rename_all = "camelCase")]
 struct ManagementRequest {
     version: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    listen_port: Option<u16>,
     action: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     percent: Option<u8>,
@@ -1598,6 +1932,7 @@ fn handshake(
     initiator: bool,
     prologue: &[u8],
 ) -> Result<(HandshakeState, PairHello), String> {
+    configure_control_socket(stream)?;
     let parameters = NOISE_PATTERN
         .parse()
         .map_err(|_| "配对协议不可用。".to_string())?;
@@ -1685,13 +2020,35 @@ fn read_frame(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
 }
 
 fn write_frame(stream: &mut TcpStream, message: &[u8]) -> Result<(), String> {
-    if message.is_empty() || message.len() > MAX_FRAME {
+    write_frame_bounded(stream, message, MAX_FRAME)
+}
+
+fn write_frame_bounded(stream: &mut TcpStream, message: &[u8], limit: usize) -> Result<(), String> {
+    if message.is_empty() || message.len() > limit || message.len() > u16::MAX as usize {
         return Err("配对消息长度无效。".to_string());
     }
+    // One small write avoids a length prefix waiting for delayed ACK/Nagle
+    // before its payload. The wire framing and cryptography are unchanged.
+    let mut frame = Vec::with_capacity(2 + message.len());
+    frame.extend_from_slice(&(message.len() as u16).to_be_bytes());
+    frame.extend_from_slice(message);
     stream
-        .write_all(&(message.len() as u16).to_be_bytes())
-        .and_then(|_| stream.write_all(message))
+        .write_all(&frame)
         .map_err(|_| "配对连接发送失败。".to_string())
+}
+
+fn read_command_response(
+    stream: &mut TcpStream, transport: &mut TransportState, timeout: Duration,
+) -> Result<device_commands::Response, String> {
+    let answer = read_encrypted_timeout(stream, transport, timeout)?;
+    serde_json::from_slice::<device_commands::Response>(&answer)
+        .map_err(|_| "无效的设备指令响应。".to_owned())?.validate()
+}
+
+fn configure_control_socket(stream: &TcpStream) -> Result<(), String> {
+    stream
+        .set_nodelay(true)
+        .map_err(|_| "设备控制连接配置失败。".into())
 }
 
 fn write_encrypted(
@@ -1963,12 +2320,32 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    fn control_frames_keep_the_same_wire_bytes_with_low_latency_enabled() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut receiver, _) = listener.accept().unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        configure_control_socket(&sender).unwrap();
+        assert!(sender.nodelay().unwrap());
+        write_frame(&mut sender, b"abc").unwrap();
+        let mut bytes = [0; 5];
+        receiver.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"\x00\x03abc");
+        assert!(write_frame(&mut sender, &[]).is_err());
+        assert!(write_frame(&mut sender, &[0; MAX_FRAME + 1]).is_err());
+    }
+
+    #[test]
     fn forwarded_notifications_require_an_intimate_android_identity() {
         let peer = PairedDevice {
             id: "a".repeat(64),
             discovery_id: "b".repeat(32),
             name: "Phone".to_string(),
             remark: None,
+            auto_desktop: false,
+            clipboard_relay: true,
             platform: "android".to_string(),
             relationship: Relationship::Connected,
         };
@@ -2007,6 +2384,41 @@ mod tests {
         panic!("pairing did not reach the expected state");
     }
 
+    #[test]
+    fn island_uses_authenticated_presence_and_only_fresh_intimate_battery() {
+        let (core, _, id) = recovery_pair();
+        assert_eq!(core.island_values()["devices.online"].as_deref(), Some("0"));
+        {
+            let mut state = core.state.lock().unwrap();
+            let peer = state.records.get_mut(&id).unwrap();
+            peer.platform = "android".into();
+            peer.remark = Some("手机".into());
+            state.last_authenticated.insert(id.clone(), Instant::now());
+            state.batteries.insert(id.clone(), DeviceBattery {
+                peer_id: id.clone(), percent: 73, charging: true,
+                received_at_ms: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64,
+            });
+        }
+        assert_eq!(core.island_values()["devices.battery"], None);
+        core.state.lock().unwrap().records.get_mut(&id).unwrap().relationship = Relationship::Intimate;
+        assert_eq!(core.island_values()["devices.list"].as_deref(), Some("手机 73% 充电中"));
+        assert_eq!(core.island_values()["devices.battery"].as_deref(), Some("73% 充电中"));
+        {
+            let mut state = core.state.lock().unwrap();
+            let mut other = state.records[&id].clone();
+            other.id = "second".into();
+            other.remark = Some("另一台".into());
+            state.last_authenticated.insert(other.id.clone(), Instant::now());
+            state.records.insert(other.id.clone(), other);
+            state.batteries.get_mut(&id).unwrap().charging = false;
+        }
+        assert_eq!(core.island_values()["devices.battery"].as_deref(), Some("手机 73%"));
+        core.state.lock().unwrap().batteries.get_mut(&id).unwrap().received_at_ms = 0;
+        assert_eq!(core.island_values()["devices.battery"], None);
+        core.state.lock().unwrap().last_authenticated.clear();
+        assert_eq!(core.island_values()["devices.online"].as_deref(), Some("0"));
+    }
+
     fn recovery_pair() -> (Arc<PairingCore>, Arc<PairingCore>, String) {
         let mut first = PairingCore::ephemeral("0123456789abcdef0123456789abcdef", "First");
         let mut second = PairingCore::ephemeral("fedcba9876543210fedcba9876543210", "Second");
@@ -2027,12 +2439,51 @@ mod tests {
                     discovery_id: remote.discovery_id.clone(),
                     name: remote.name.clone(),
                     remark: None,
+                    auto_desktop: false,
+                    clipboard_relay: true,
                     platform: "windows".into(),
                     relationship: Relationship::Connected,
                 },
             );
         }
         (first, second, second_id)
+    }
+
+    #[test]
+    fn device_commands_require_consent_and_intimate_peer_over_noise() {
+        let (first, mut second, key) = recovery_pair();
+        let mut nonce = [0; 8];
+        getrandom::fill(&mut nonce).unwrap();
+        let profile = std::env::temp_dir().join(format!("qing-command-test-{}", hex(&nonce)));
+        let records = profile.join("Devices").join("paired.json");
+        fs::create_dir_all(records.parent().unwrap()).unwrap();
+        Arc::get_mut(&mut second).unwrap().records_file = Some(records.clone());
+        let request = device_commands::Request { version: 1, method: device_commands::Method::Info, offset: None, package_name: None };
+        let call = |expected_key: &str| {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = Arc::clone(&second);
+            let worker = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut marker = [0; 4];
+                stream.read_exact(&mut marker).unwrap();
+                assert_eq!(&marker, device_commands::MARKER);
+                let _ = server.serve_command(stream, &AtomicBool::new(false));
+            });
+            let result = first.query_command(OutboundPeer { discovery_id: second.discovery_id.clone(), addresses: vec![address] },
+                expected_key, &request, &AtomicBool::new(false));
+            worker.join().unwrap();
+            result
+        };
+        assert_eq!(call(&key).unwrap().error.as_deref(), Some("permission_denied"));
+        second.state.lock().unwrap().records.values_mut().next().unwrap().relationship = Relationship::Intimate;
+        assert_eq!(call(&key).unwrap().error.as_deref(), Some("commands_disabled"));
+        device_commands::set_enabled(&device_commands::consent_path(&profile), true).unwrap();
+        assert_eq!(call(&key).unwrap().result.unwrap()["name"], "Second");
+        assert!(call(&"0".repeat(64)).is_err());
+        fs::remove_file(device_commands::consent_path(&profile)).unwrap();
+        fs::remove_dir(records.parent().unwrap()).unwrap();
+        fs::remove_dir(profile).unwrap();
     }
 
     #[test]
@@ -2081,6 +2532,7 @@ mod tests {
         });
         let healthy = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let healthy_address = healthy.local_addr().unwrap();
+        first.set_listener_port(34567);
         let responder = Arc::clone(&second);
         let stop = Arc::clone(&stopped);
         let good = thread::spawn(move || {
@@ -2101,6 +2553,13 @@ mod tests {
             )
             .unwrap();
         bad.join().unwrap();
+        for _ in 0..50 {
+            if !second.state.lock().unwrap().reverse_routes.is_empty() { break; }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let learned = second.take_reverse_routes();
+        assert_eq!(learned.len(), 1);
+        assert_eq!(learned[0].1, "127.0.0.1:34567".parse::<SocketAddr>().unwrap());
         good.join().unwrap();
         assert_eq!(first.snapshot().online, vec![key.clone()]);
         let peer = first.prioritize_peer(OutboundPeer {
@@ -2116,10 +2575,10 @@ mod tests {
             "incoming source ports must never be cached as listening ports"
         );
         assert!(
-            first.take_endpoint_refresh_request(),
-            "failure requests a DNS refresh without resetting trust"
+            first.take_endpoint_refresh_requests().is_empty(),
+            "successful authenticated recovery cancels its stale DNS refresh request"
         );
-        assert!(!first.take_endpoint_refresh_request());
+        assert!(first.take_endpoint_refresh_requests().is_empty());
     }
 
     #[test]
@@ -2228,6 +2687,8 @@ mod tests {
             discovery_id: "phone".into(),
             name: "Phone".into(),
             remark: None,
+            auto_desktop: false,
+            clipboard_relay: true,
             platform: "android".into(),
             relationship: Relationship::Intimate,
         };
@@ -2238,6 +2699,7 @@ mod tests {
             .insert(peer.id.clone(), peer);
         let message = ForwardedNotification {
             id: "ui-id".into(),
+            source_device: Some(crate::notification_rules::device("key")),
             device_name: "Phone".into(),
             app_name: "Messages".into(),
             title: "Hello".into(),
@@ -2427,6 +2889,24 @@ mod tests {
     }
 
     #[test]
+    fn desktop_consent_is_opt_in_and_demoting_clears_it() {
+        let core = PairingCore::ephemeral("0123456789abcdef0123456789abcdef", "PC");
+        let peer: PairedDevice = serde_json::from_value(serde_json::json!({
+            "id":"a".repeat(64),"discoveryId":"f".repeat(32),"platform":"android",
+            "name":"phone","relationship":"Connected"
+        })).unwrap();
+        assert!(!peer.auto_desktop);
+        core.save_new_pair(peer.clone()).unwrap();
+        assert!(core.set_auto_desktop(&peer.id,true).is_err());
+        core.apply_action(&peer.id,DeviceAction::Upgrade,"phone").unwrap();
+        core.set_auto_desktop(&peer.id,true).unwrap();
+        assert!(core.snapshot().paired[0].auto_desktop);
+        core.apply_action(&peer.id,DeviceAction::Demote,"phone").unwrap();
+        core.apply_action(&peer.id,DeviceAction::Upgrade,"phone").unwrap();
+        assert!(!core.snapshot().paired[0].auto_desktop);
+    }
+
+    #[test]
     fn device_remarks_are_local_and_do_not_change_pairing_identity() {
         let core = PairingCore::ephemeral("0123456789abcdef0123456789abcdef", "One");
         let peer = PairedDevice {
@@ -2434,6 +2914,8 @@ mod tests {
             discovery_id: "f".repeat(32),
             name: "24122RKC7C".to_string(),
             remark: None,
+            auto_desktop: false,
+            clipboard_relay: true,
             platform: "android".to_string(),
             relationship: Relationship::Intimate,
         };
@@ -2467,6 +2949,8 @@ mod tests {
             discovery_id: "f".repeat(32),
             name: "Phone".to_string(),
             remark: Some("Original".to_string()),
+            auto_desktop: false,
+            clipboard_relay: true,
             platform: "android".to_string(),
             relationship: Relationship::Connected,
         };
@@ -2508,6 +2992,8 @@ mod tests {
             discovery_id: "f".repeat(32),
             name: "Two".to_string(),
             remark: None,
+            auto_desktop: false,
+            clipboard_relay: true,
             platform: "windows".to_string(),
             relationship: Relationship::Connected,
         };
@@ -2539,6 +3025,8 @@ mod tests {
             discovery_id: "f".repeat(32),
             name: "Two".to_string(),
             remark: None,
+            auto_desktop: false,
+            clipboard_relay: true,
             platform: "android".to_string(),
             relationship: Relationship::Connected,
         };
@@ -2587,6 +3075,8 @@ mod tests {
             discovery_id: "f".repeat(32),
             name: "Second PC".to_string(),
             remark: None,
+            auto_desktop: false,
+            clipboard_relay: true,
             platform: "windows".to_string(),
             relationship: Relationship::Connected,
         };
@@ -2629,6 +3119,8 @@ mod tests {
             discovery_id: "f".repeat(32),
             name: "Second PC".to_string(),
             remark: None,
+            auto_desktop: false,
+            clipboard_relay: true,
             platform: "windows".to_string(),
             relationship: Relationship::Connected,
         };

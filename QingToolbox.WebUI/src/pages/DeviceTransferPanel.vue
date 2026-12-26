@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow, type DragDropEvent } from '@tauri-apps/api/webviewWindow'
 import type { UnlistenFn } from '@tauri-apps/api/event'
@@ -23,10 +23,13 @@ type TransferState = {
   transfer: { name: string; completed: number; total: number; receiving: boolean; phase?: 'WaitingAcceptance' | 'Transferring' } | null
   lastCompleted: string | null
   lastError: string | null
+  startedFileId?: string
+  outgoingId?: string | null
+  outgoingResult?: { id: string; error: string | null } | null
   incomingRequest?: Device | null
 }
 
-const props = withDefaults(defineProps<{ device: Device; incoming?: boolean }>(), { incoming: false })
+const props = withDefaults(defineProps<{ device: Device; files?: string[]; incoming?: boolean; suspended?: boolean }>(), { incoming: false, suspended: false })
 const emit = defineEmits<{ close: []; incoming: [device: Device] }>()
 const { t } = useLocalization()
 const target = ref<DeviceTransferTarget | null>(null)
@@ -34,24 +37,59 @@ const state = ref<TransferState | null>(null)
 const busy = ref(false)
 const selecting = ref(false)
 const error = ref('')
+const queueNotice = ref('')
 const settingsOpen = ref(false)
-const dropZone = ref<HTMLButtonElement | null>(null)
 const dragOver = ref(false)
-const pendingPath = ref<string | null>(null)
-const pendingName = ref('')
-const completed = ref(false)
+type QueueEntry = { id: number; path: string; name: string; status: 'queued' | 'sending' | 'sent' | 'failed'; error?: string; transferId?: string }
+const queue = ref<QueueEntry[]>([])
+const current = computed(() => queue.value.find(item => item.status === 'sending'))
+const pending = computed(() => queue.value.find(item => item.status === 'queued'))
+const queueBusy = computed(() => !!(current.value || pending.value))
+const allSent = computed(() => queue.value.length > 0 && queue.value.every(item => item.status === 'sent'))
+const received = ref(false)
+let fileSequence = 0
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let unlistenDrop: UnlistenFn | null = null
 let pollActive = false
 let closed = false
-let acceptedIncomingTarget = false
 const connectAttempted = ref(false)
-const transferStarted = ref(false)
 let queuedAt = 0
 const ownTransfer = computed(() => sessionMatchesTarget() ? state.value?.transfer ?? null : null)
-const canChoose = computed(() => !props.incoming && !completed.value && !busy.value && !selecting.value &&
-  !settingsOpen.value && !pendingPath.value && !state.value?.transfer)
-const hostError = computed(() => props.incoming || transferStarted.value || connectAttempted.value ? state.value?.lastError : null)
+const cancelling = ref(false)
+const sending = computed(() => !props.incoming && queueBusy.value)
+const closeBlocked = computed(() => busy.value || selecting.value || cancelling.value ||
+  !!state.value?.incomingFile || !!ownTransfer.value && (!sending.value || ownTransfer.value.receiving))
+const closeLabel = computed(() => t(sending.value ? 'devices.transfer.cancelSend' : 'devices.transfer.close'))
+const canChoose = computed(() => !props.incoming && !props.suspended && !selecting.value && !settingsOpen.value && !closed)
+const hostError = computed(() => props.incoming && !received.value ? state.value?.lastError : null)
+
+// Only the badge supplies paths up front. A normal picker/drop stays interactive.
+let quick = false
+watch(() => {
+  const transfer = ownTransfer.value
+  const item = current.value
+  if (!item || !transfer || transfer.receiving) return
+  const percent = transfer.phase === 'WaitingAcceptance' ? null
+    : Math.min(100, Math.floor(100 * transfer.completed / Math.max(1, transfer.total)))
+  return { phase: 'progress', index: queue.value.indexOf(item) + 1, total: queue.value.length, percent }
+}, value => {
+  if (value && quick && !closed) void invoke('quick_transfer_feedback', value).catch(() => undefined)
+})
+function feedback(phase: 'sending' | 'success' | 'idle' | 'attention') {
+  void invoke('quick_transfer_feedback', { phase }).catch(() => undefined)
+}
+watch([queueBusy, error, queueNotice, () => props.suspended, closeBlocked, settingsOpen, () => state.value?.incomingFile], () => {
+  if (!quick || closed || props.suspended) return
+  if (error.value || queueNotice.value || state.value?.incomingFile || (!queueBusy.value && !allSent.value)) {
+    quick = false
+    feedback('attention')
+  } else if (allSent.value && !closeBlocked.value && !selecting.value && !settingsOpen.value) {
+    quick = false
+    feedback('success')
+    // Unmount releases only this peer's idle file session, as on normal navigation.
+    emit('close')
+  }
+})
 
 function message(reason: unknown): string {
   if (reason instanceof Error) return reason.message
@@ -63,7 +101,7 @@ function sessionMatchesTarget(): boolean {
   const peer = state.value?.session.peer
   if (!peer) return false
   // Incoming offers are already resolved by the host against the saved paired identity.
-  if (props.incoming && acceptedIncomingTarget) return true
+  if (state.value?.incomingRequest?.id === props.device.id || props.incoming) return true
   return !!target.value && matchesDeviceTransferTarget(peer, target.value)
 }
 
@@ -79,54 +117,77 @@ async function call(method: string, payload: Record<string, unknown> = {}): Prom
 }
 
 function prioritizeIncoming(next: TransferState): boolean {
-  if (!next.incomingRequest) return false
-  pendingPath.value = null
-  emit('incoming', next.incomingRequest)
+  const incoming = next.incomingRequest
+  if (!incoming) return false
+  if (incoming.id !== props.device.id) emit('incoming', incoming)
   return true
 }
 
 async function poll() {
-  if (pollActive || busy.value || selecting.value || closed) return
+  if (pollActive || busy.value || selecting.value || closed || props.suspended) return
   pollActive = true
   try {
     const next = await call('getState')
     if (closed) return
-    completed.value = Boolean(next.lastCompleted && (props.incoming || transferStarted.value))
-    if (!props.incoming) await advanceOutgoing(next)
+    received.value = props.incoming && !next.incomingFile && !next.transfer && Boolean(next.lastCompleted)
+    if (!props.incoming) {
+      if (!next.incomingRequest) await resolveTarget()
+      await advanceOutgoing(next)
+    }
   } catch (reason) { if (!closed) error.value = message(reason) }
   finally { pollActive = false }
 }
 
 async function advanceOutgoing(next: TransferState) {
-  if (!pendingPath.value || busy.value || closed || prioritizeIncoming(next)) return
-  if (next.incomingFile || next.transfer) return
+  if (busy.value || closed || props.suspended) return
+  const result = next.outgoingResult
+  if (current.value?.transferId && next.outgoingId !== current.value.transferId) {
+    const item = current.value
+    if (result && result.id === item.transferId && result.error === null) item.status = 'sent'
+    else failFile(item, (result?.id === item.transferId ? result?.error : null) || t('devices.transfer.unavailable'))
+    connectAttempted.value = false
+    queuedAt = Date.now()
+  }
+  if (prioritizeIncoming(next) || !pending.value || !target.value) return
   if (next.session.peer && next.session.state !== 'Idle' && !sessionMatchesTarget()) {
-    pendingPath.value = null
-    error.value = t('devices.transfer.otherSession')
+    failPending(t('devices.transfer.otherSession'))
     return
   }
+  if (next.incomingFile || next.transfer) return
   if (Date.now() - queuedAt >= 15_000 && next.session.state !== 'Connected') {
-    pendingPath.value = null
-    error.value = t('devices.transfer.unavailable')
+    failPending(t('devices.transfer.unavailable'))
     return
   }
   if (next.session.state === 'Idle') {
     if (connectAttempted.value) {
-      pendingPath.value = null
-      if (!next.lastError) error.value = t('devices.transfer.unavailable')
+      failPending(next.lastError || t('devices.transfer.unavailable'))
       return
     }
     const peer = next.discovery.peers.find(item => target.value && matchesDeviceTransferTarget(item, target.value))
     if (peer) {
       connectAttempted.value = true
-      if (!await action('connect')) pendingPath.value = null
+      if (!await action('connect')) failPending(error.value || t('devices.transfer.unavailable'))
     }
   } else if (next.session.state === 'Connected') {
-    if (!sessionMatchesTarget()) { pendingPath.value = null; error.value = t('devices.transfer.otherSession'); return }
-    const path = pendingPath.value
-    pendingPath.value = null
-    transferStarted.value = await action('sendFile', { path })
+    const item = pending.value
+    item.status = 'sending'
+    busy.value = true
+    try {
+      const started = await call('sendFile', { path: item.path })
+      if (!started.startedFileId) throw new Error(t('devices.transfer.unavailable'))
+      item.transferId = started.startedFileId
+    } catch (reason) { if (!closed) failFile(item, message(reason)) }
+    finally { busy.value = false }
   }
+}
+
+function failFile(item: QueueEntry, reason: string) {
+  item.status = 'failed'
+  item.error = reason
+}
+
+function failPending(reason: string) {
+  for (const item of queue.value) if (item.status === 'queued') failFile(item, reason)
 }
 
 async function action(method: string, payload: Record<string, unknown> = {}): Promise<boolean> {
@@ -138,57 +199,59 @@ async function action(method: string, payload: Record<string, unknown> = {}): Pr
   finally { busy.value = false }
 }
 
-async function submitFile(path: string) {
-  if (!canChoose.value || closed || !path) return
-  busy.value = true
-  error.value = ''
-  completed.value = false
-  transferStarted.value = false
-  connectAttempted.value = false
-  try {
-    // Incoming offers take precedence over a picker/drop racing with the receiver.
-    if (prioritizeIncoming(await call('getState')) || closed) return
-    target.value = await invoke<DeviceTransferTarget>('get_device_transfer_target', { peerId: props.device.id })
-    if (closed) return
-    const current = await call('getState')
-    if (closed || prioritizeIncoming(current)) return
-    if (current.transfer || current.incomingFile) throw new Error(t('devices.transfer.otherSession'))
-    pendingPath.value = path
-    pendingName.value = path.split(/[\\/]/).pop() || t('devices.transfer.chooseFile')
+async function submitFiles(paths: string[], fromBadge = false) {
+  if (closed || props.incoming || !paths.length) return
+  if (!queueBusy.value) {
+    error.value = ''
+    if (fromBadge) {
+      quick = true
+      feedback('sending')
+    }
+    queue.value = []
+    connectAttempted.value = false
     queuedAt = Date.now()
-  } catch (reason) { if (!closed) error.value = message(reason) }
+    target.value = null
+  }
+  const available = 100 - queue.value.filter(item => item.status === 'queued' || item.status === 'sending').length
+  const existing = new Set(queue.value.filter(item => item.status === 'queued' || item.status === 'sending').map(item => item.path))
+  const additions = [...new Set(paths.filter(Boolean))].filter(path => !existing.has(path))
+  if (!additions.length) return
+  const finished = queue.value.filter(item => item.status === 'sent' || item.status === 'failed').slice(-100)
+  const active = queue.value.filter(item => item.status === 'queued' || item.status === 'sending')
+  queue.value = finished.concat(active, additions.slice(0, available).map(path => ({
+    id: ++fileSequence, path, name: path.split(/[\\/]/).pop() || path, status: 'queued',
+  })))
+  queueNotice.value = additions.length > available ? t('devices.transfer.queueLimit') : ''
+  if (busy.value || pollActive) return
+  await poll()
+}
+
+async function resolveTarget() {
+  if (target.value || !pending.value) return
+  busy.value = true
+  try {
+    target.value = await invoke<DeviceTransferTarget>('get_device_transfer_target', { peerId: props.device.id })
+  } catch (reason) { if (!closed) failPending(message(reason)) }
   finally { busy.value = false }
-  if (!closed && state.value) await advanceOutgoing(state.value)
 }
 
 async function chooseFile() {
   if (!canChoose.value || closed) return
   selecting.value = true
   let path: string | string[] | null = null
-  try { path = await open({ multiple: false, directory: false, title: t('devices.transfer.chooseFile') }) }
+  try { path = await open({ multiple: true, directory: false, title: t('devices.transfer.chooseFile') }) }
   catch (reason) { if (!closed) error.value = message(reason) }
   finally { selecting.value = false }
-  if (!closed && typeof path === 'string' && path) await submitFile(path)
-}
-
-function withinDropZone(position: { x: number; y: number }): boolean {
-  if (!dropZone.value || !canChoose.value || closed) return false
-  const rect = dropZone.value.getBoundingClientRect()
-  // Native positions are physical WebView pixels; DOM bounds are CSS pixels including DPI/zoom.
-  const scale = window.devicePixelRatio || 1
-  const x = position.x / scale, y = position.y / scale
-  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+  if (!closed && path) await submitFiles(Array.isArray(path) ? path : [path])
 }
 
 function nativeDrop(payload: DragDropEvent) {
   if (closed) return
   if (payload.type === 'leave') { dragOver.value = false; return }
-  const inside = withinDropZone(payload.position)
-  dragOver.value = payload.type !== 'drop' && inside
-  if (payload.type !== 'drop' || !inside) return
-  if (payload.paths.length !== 1) { error.value = t('devices.transfer.oneFile'); return }
+  dragOver.value = payload.type !== 'drop' && canChoose.value
+  if (payload.type !== 'drop' || !canChoose.value) return
   // Never derive paths from browser file names or arbitrary HTML drag data.
-  void submitFile(payload.paths[0])
+  void submitFiles(payload.paths)
 }
 
 async function listenForDrops() {
@@ -200,41 +263,63 @@ async function listenForDrops() {
 
 async function chooseReceivePath() {
   const offer = state.value?.incomingFile
-  if (!offer || busy.value || !sessionMatchesTarget()) return
+  if (!offer || busy.value || selecting.value || !sessionMatchesTarget()) return
   try {
     if (state.value?.receive.useDefaultDirectory && state.value.receive.defaultDirectory) {
       await action('acceptIncomingFileDefault'); return
     }
+    selecting.value = true
     const destinationPath = await save({ defaultPath: offer.name, title: t('devices.transfer.saveFile') })
+    selecting.value = false
     if (typeof destinationPath === 'string' && destinationPath) await action('acceptIncomingFile', { destinationPath })
     else await action('rejectIncomingFile')
   } catch (reason) { error.value = message(reason) }
+  finally { selecting.value = false }
 }
 
 async function close() {
-  if (busy.value || selecting.value || ownTransfer.value) return
+  if (closed || closeBlocked.value) return
+  const cancelQueue = sending.value
+  cancelling.value = true
   closed = true
+  try {
+    if (!props.incoming && sessionMatchesTarget() && (!cancelQueue || current.value || connectAttempted.value)) {
+      await invoke('invoke_device_transfer', { peerId: props.device.id, action: { kind: 'disconnect' } })
+    }
+  } catch (reason) {
+    if (cancelQueue) {
+      queue.value = queue.value.filter(item => item.status !== 'queued')
+      error.value = message(reason)
+      closed = false
+      cancelling.value = false
+      return
+    }
+  }
   if (pollTimer) clearInterval(pollTimer)
   unlistenDrop?.()
   unlistenDrop = null
-  try { if (sessionMatchesTarget()) await invoke('invoke_device_transfer', { peerId: props.device.id, action: { kind: 'disconnect' } }) }
-  catch { /* Closing the temporary file channel never changes device pairing. */ }
   emit('close')
 }
 
+watch(() => props.files, paths => { if (paths?.length) void submitFiles(paths, true) })
 onMounted(async () => {
   void listenForDrops()
   busy.value = true
-  acceptedIncomingTarget = props.incoming
   pollTimer = setInterval(() => void poll(), 500)
+  if (props.files?.length) void submitFiles(props.files, true)
   try {
     const current = await call('getState')
     if (closed || !props.incoming && prioritizeIncoming(current)) return
   } catch (reason) { if (!closed) error.value = message(reason) }
   finally { busy.value = false }
 })
+watch(() => props.suspended, suspended => {
+  if (suspended) { dragOver.value = false; settingsOpen.value = false }
+  else { queuedAt = Date.now(); connectAttempted.value = false; void poll() }
+})
 onUnmounted(() => {
-  const cleanup = !closed && !state.value?.transfer && sessionMatchesTarget()
+  if (quick) feedback('idle')
+  const cleanup = !closed && !props.incoming && !state.value?.transfer && sessionMatchesTarget()
   closed = true
   unlistenDrop?.()
   if (pollTimer) clearInterval(pollTimer)
@@ -243,9 +328,10 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <QModal :open="true" :title="t('devices.transfer.title', { name: device.name })" :busy="busy || selecting || !!ownTransfer" :close-label="t('devices.transfer.close')" @close="close">
+  <QModal :open="!suspended" :title="t('devices.transfer.title', { name: device.name })" :busy="closeBlocked" :backdrop-close="!sending" :close-label="closeLabel" @close="close">
     <p v-if="error" class="transfer-error" role="alert">{{ error }}</p>
-    <div v-if="completed" class="transfer-success" role="status">
+    <p v-if="queueNotice" class="transfer-error" role="status">{{ queueNotice }}</p>
+    <div v-if="(received || allSent) && !state?.incomingFile && !ownTransfer" class="transfer-success" role="status">
       <QIcon name="statusSuccess" :size="32" /><strong>{{ t('devices.transfer.done') }}</strong>
     </div>
     <template v-else>
@@ -261,19 +347,29 @@ onUnmounted(() => {
         <span>{{ t(ownTransfer.phase === 'WaitingAcceptance' ? 'devices.transfer.awaitingReceive' : ownTransfer.receiving ? 'devices.transfer.receiving' : 'devices.transfer.sending') }} · {{ formatFileSize(ownTransfer.completed) }} / {{ formatFileSize(ownTransfer.total) }}</span>
         <progress :aria-label="t('devices.transfer.progress')" :value="ownTransfer.completed" :max="Math.max(1, ownTransfer.total)" />
       </div>
-      <div v-else-if="pendingPath" class="transfer-progress is-preparing" role="status">
+      <div v-else-if="pending" class="transfer-progress is-preparing" role="status">
         <div class="transfer-file-mark"><QIcon name="folder" :size="25" /></div>
-        <strong>{{ pendingName }}</strong><span>{{ t('devices.transfer.preparing') }}</span>
+        <strong>{{ pending.name }}</strong><span>{{ t('devices.transfer.preparing') }}</span>
       </div>
-      <button v-else-if="!incoming" ref="dropZone" type="button" class="transfer-drop-zone" :class="{ 'is-drag-over': dragOver }" :disabled="!canChoose" :aria-label="t('devices.transfer.chooseFile')" @click="chooseFile" @dragover.prevent @drop.prevent>
-        <span class="transfer-drop-icon"><QIcon name="folder" :size="30" /></span>
-        <strong>{{ t(dragOver ? 'devices.transfer.dropToSend' : 'devices.transfer.dropFile') }}</strong>
-        <span>{{ t('devices.transfer.clickToChoose') }}</span>
-      </button>
     </template>
+    <section v-if="queue.length" class="transfer-queue" :aria-label="t('devices.transfer.queue')">
+      <strong>{{ t('devices.transfer.queue') }}</strong>
+      <ol>
+        <li v-for="item in queue" :key="item.id">
+          <div><span>{{ item.name }}</span><small v-if="item.error">{{ item.error }}</small></div>
+          <small :class="item.status">{{ t(`devices.transfer.queueStatus.${item.status}`) }}</small>
+          <button v-if="item.status === 'queued'" type="button" :aria-label="t('devices.transfer.removeQueued', { name: item.name })" @click="queue = queue.filter(entry => entry.id !== item.id)">×</button>
+        </li>
+      </ol>
+    </section>
+    <button v-if="!incoming" type="button" class="transfer-drop-zone" :class="{ 'is-drag-over': dragOver, compact: !!queue.length }" :disabled="!canChoose" :aria-label="t('devices.transfer.chooseFile')" @click="chooseFile" @dragover.prevent @drop.prevent>
+      <span class="transfer-drop-icon"><QIcon name="folder" :size="queue.length ? 20 : 30" /></span>
+      <strong>{{ t(dragOver ? 'devices.transfer.dropToSend' : queue.length ? 'devices.transfer.addFiles' : 'devices.transfer.dropFile') }}</strong>
+      <span v-if="!queue.length">{{ t('devices.transfer.clickToChoose') }}</span>
+    </button>
     <template #actions>
-      <QButton v-if="!completed" :disabled="busy || selecting" @click="settingsOpen = true">{{ t('devices.transfer.receiveSettings') }}</QButton>
-      <QButton :disabled="busy || selecting || !!ownTransfer" @click="close">{{ t('devices.transfer.close') }}</QButton>
+      <QButton v-if="!received" :disabled="busy || selecting" @click="settingsOpen = true">{{ t('devices.transfer.receiveSettings') }}</QButton>
+      <QButton :disabled="closeBlocked" @click="close">{{ closeLabel }}</QButton>
     </template>
   </QModal>
   <DeviceReceiveSettings v-if="settingsOpen" @close="settingsOpen = false" />
@@ -290,6 +386,11 @@ onUnmounted(() => {
 .transfer-drop-zone:hover:not(:disabled),.transfer-drop-zone.is-drag-over{border-color:var(--q-brand);background:color-mix(in srgb,var(--q-brand) 8%,var(--q-surface))}
 .transfer-drop-zone.is-drag-over .transfer-drop-icon{transform:translateY(-4px) scale(1.06)}
 .transfer-drop-zone:focus-visible{outline:2px solid var(--q-brand);outline-offset:3px}.transfer-drop-zone:disabled{opacity:.55;cursor:default}
+.transfer-drop-zone.compact{min-height:54px;flex-direction:row;padding:8px 12px}.compact .transfer-drop-icon{width:32px;height:32px;border-radius:9px}
+.transfer-queue{display:grid;gap:8px;font-size:13px}.transfer-queue ol{display:grid;gap:4px;max-height:190px;overflow:auto;margin:0;padding:0;list-style:none}
+.transfer-queue li{display:flex;align-items:center;gap:10px;padding:7px 9px;border-radius:8px;background:var(--q-surface-soft)}
+.transfer-queue li div{min-width:0;flex:1;display:grid;gap:4px;overflow-wrap:anywhere}.transfer-queue small{color:var(--q-text-2)}.transfer-queue .sent{color:var(--q-success)}.transfer-queue .failed{color:var(--q-danger)}
+.transfer-queue button{border:0;background:transparent;color:var(--q-text-2);font-size:17px;cursor:pointer}
 .transfer-progress{display:grid;grid-template-columns:46px minmax(0,1fr);gap:8px 13px;padding:20px 16px;border:1px solid var(--q-border);border-radius:15px;background:var(--q-surface-soft);animation:transfer-enter 220ms ease-out}
 .transfer-file-mark{grid-row:1/3;width:46px;height:46px;border-radius:13px}.transfer-progress strong{font-size:14px;overflow-wrap:anywhere;align-self:end}.transfer-progress>span{font-size:12px;color:var(--q-text-2);font-variant-numeric:tabular-nums}
 progress{grid-column:1/-1;margin-top:11px;width:100%;height:7px;border:0;border-radius:10px;overflow:hidden;accent-color:var(--q-brand)}

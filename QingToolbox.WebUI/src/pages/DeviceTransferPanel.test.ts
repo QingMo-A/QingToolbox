@@ -55,13 +55,13 @@ function mockOutgoing() {
   vi.mocked(invoke).mockImplementation(async command => command === 'get_device_transfer_target' ? target : outgoingState())
 }
 
-function panel(incoming: boolean) {
+function panel(incoming: boolean, files?: string[]) {
   const wrapper = mount(DeviceTransferPanel, {
-    props: { device, incoming },
+    props: { device, incoming, files },
     global: {
       plugins: [createPinia()],
       stubs: {
-        QModal: { template: '<section><slot /><footer><slot name="actions" /></footer></section>' },
+        QModal: { props: ['busy'], template: '<section><slot /><footer><slot name="actions" /></footer><button class="modal-x" :disabled="busy" @click="$emit(\'close\')">×</button></section>' },
         QButton: { template: '<button><slot /></button>' },
         DeviceReceiveSettings: true,
       },
@@ -71,20 +71,58 @@ function panel(incoming: boolean) {
   return wrapper
 }
 
-function setDropBounds(wrapper: VueWrapper) {
-  vi.spyOn(wrapper.get('.transfer-drop-zone').element, 'getBoundingClientRect').mockReturnValue({
-    x: 100, y: 100, left: 100, top: 100, right: 300, bottom: 250, width: 200, height: 150, toJSON: () => ({}),
-  })
-}
-
 function actions() { return vi.mocked(invoke).mock.calls.filter(([command]) => command === 'invoke_device_transfer') }
 
 describe('DeviceTransferPanel', () => {
+  it('reports the current file and percentage to the island without exposing file paths', async () => {
+    let started = false
+    let waiting = true
+    vi.mocked(invoke).mockImplementation(async command => {
+      if (command === 'get_device_transfer_target') return target
+      if (command === 'invoke_device_transfer') started = true
+      if (!started) return outgoingState()
+      return { ...outgoingState(), startedFileId: 'one', outgoingId: 'one',
+        transfer: { receiving: false, phase: waiting ? 'WaitingAcceptance' : 'Sending', total: 250, completed: 120 } }
+    })
+    panel(false, ['D:/a.png', 'D:/b.pdf'])
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(invoke).toHaveBeenCalledWith('quick_transfer_feedback', { phase: 'progress', index: 1, total: 2, percent: null })
+    waiting = false
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(invoke).toHaveBeenCalledWith('quick_transfer_feedback', { phase: 'progress', index: 1, total: 2, percent: 48 })
+  })
+  it.each([null, 'rejected'])('waits for the entire quick batch before reporting its outcome (%s)', async firstError => {
+    let id = 0
+    vi.mocked(invoke).mockImplementation(async command => {
+      if (command === 'get_device_transfer_target') return target
+      if (command === 'invoke_device_transfer') return { ...outgoingState(), startedFileId: String(++id) }
+      return { ...outgoingState(), outgoingResult: { id: String(id), error: id === 1 ? firstError : null } }
+    })
+    const wrapper = panel(false, ['D:/a.png', 'D:/b.pdf'])
+    const feedback = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'quick_transfer_feedback').map(([, args]) => args)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(id).toBe(2)
+    expect(feedback()).toEqual([{ phase: 'sending' }])
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(feedback()).toEqual([{ phase: 'sending' }, { phase: firstError ? 'attention' : 'success' }])
+    expect(!!wrapper.emitted('close')).toBe(!firstError)
+  })
+  it('starts the badge batch with its selected peer and leaves the second file queued', async () => {
+    vi.mocked(invoke).mockImplementation(async command => command === 'get_device_transfer_target' ? target : { ...outgoingState(), startedFileId: 'one' })
+    const wrapper = panel(false, ['D:/a.png', 'D:/b.pdf'])
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(actions()).toEqual([['invoke_device_transfer', { peerId: device.id, action: { kind: 'sendFile', path: 'D:/a.png' } }]])
+    expect(wrapper.text()).toContain('b.pdf')
+    expect(open).not.toHaveBeenCalled()
+  })
   it('opens a drop zone without a picker, second pairing, or technical connection status', async () => {
     vi.mocked(invoke).mockResolvedValue({ ...outgoingState(), lastError: 'old rejection', lastCompleted: 'previous.png' })
     const wrapper = panel(false)
     await flushPromises()
-    expect(wrapper.get('.transfer-drop-zone').text()).toContain('Drop a file here')
+    expect(wrapper.get('.transfer-drop-zone').text()).toContain('Drop files into this window')
     expect(open).not.toHaveBeenCalled()
     expect(invoke).not.toHaveBeenCalledWith('get_device_transfer_target', expect.anything())
     expect(actions()).toHaveLength(0)
@@ -98,7 +136,7 @@ describe('DeviceTransferPanel', () => {
     await flushPromises()
     await wrapper.get('.transfer-drop-zone').trigger('click')
     await flushPromises()
-    expect(open).toHaveBeenCalledWith(expect.objectContaining({ multiple: false, directory: false }))
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ multiple: true, directory: false }))
     expect(wrapper.find('.transfer-drop-zone').exists()).toBe(true)
     expect(wrapper.emitted('close')).toBeUndefined()
     expect(actions()).toHaveLength(0)
@@ -119,16 +157,15 @@ describe('DeviceTransferPanel', () => {
     expect(vi.mocked(invoke).mock.calls.some(([command]) => /module/.test(command))).toBe(false)
   })
 
-  it('accepts a native file drop only inside the drop zone and accounts for DPI', async () => {
+  it('accepts a native file drop anywhere in the window', async () => {
     mockOutgoing()
     vi.stubGlobal('devicePixelRatio', 2)
     const wrapper = panel(false)
     await flushPromises()
-    setDropBounds(wrapper)
     dropHandler({ payload: { type: 'enter', paths: ['D:\\报告.pdf'], position: new PhysicalPosition(300, 300) } })
     await flushPromises()
     expect(wrapper.get('.transfer-drop-zone').classes()).toContain('is-drag-over')
-    expect(wrapper.text()).toContain('Release to send')
+    expect(wrapper.text()).toContain('Release to add to queue')
     dropHandler({ payload: { type: 'drop', paths: ['D:\\报告.pdf'], position: new PhysicalPosition(300, 300) } })
     await flushPromises()
     expect(invoke).toHaveBeenCalledWith('invoke_device_transfer', {
@@ -137,31 +174,54 @@ describe('DeviceTransferPanel', () => {
     expect(open).not.toHaveBeenCalled()
   })
 
-  it('ignores drops outside the area and browser drag names, and clears hover on leave', async () => {
+  it('ignores browser drag names and clears hover on leave', async () => {
     mockOutgoing()
     const wrapper = panel(false)
     await flushPromises()
-    setDropBounds(wrapper)
     dropHandler({ payload: { type: 'over', position: new PhysicalPosition(150, 150) } })
     await flushPromises()
     expect(wrapper.get('.transfer-drop-zone').classes()).toContain('is-drag-over')
     dropHandler({ payload: { type: 'leave' } })
-    dropHandler({ payload: { type: 'drop', paths: ['C:\\outside.txt'], position: new PhysicalPosition(10, 10) } })
     await wrapper.get('.transfer-drop-zone').trigger('drop', { dataTransfer: { files: [{ name: 'untrusted.txt' }] } })
     await flushPromises()
     expect(wrapper.get('.transfer-drop-zone').classes()).not.toContain('is-drag-over')
     expect(actions()).toHaveLength(0)
   })
 
-  it('rejects multiple dropped files instead of silently sending only the first one', async () => {
-    mockOutgoing()
+  it('sends dropped and picked files in order, continues after rejection, and keeps one session', async () => {
+    let activeId: string | null = null
+    let result: { id: string; error: string | null } | null = null
+    const sent: string[] = []
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === 'get_device_transfer_target') return target
+      const action = (args as { action?: { kind: string; path: string } } | undefined)?.action
+      if (action?.kind === 'sendFile') {
+        sent.push(action.path)
+        activeId = String(sent.length)
+        return { ...outgoingState(), startedFileId: activeId, outgoingId: activeId }
+      }
+      return { ...outgoingState(), outgoingId: activeId, outgoingResult: result,
+        transfer: activeId ? { name: sent.at(-1), completed: 0, total: 4, receiving: false, phase: 'WaitingAcceptance' } : null }
+    })
     const wrapper = panel(false)
     await flushPromises()
-    setDropBounds(wrapper)
-    dropHandler({ payload: { type: 'drop', paths: ['C:\\a.txt', 'C:\\b.txt'], position: new PhysicalPosition(150, 150) } })
+    dropHandler({ payload: { type: 'drop', paths: ['C:/a.txt', 'C:/b.txt'], position: new PhysicalPosition(10, 10) } })
     await flushPromises()
-    expect(wrapper.text()).toContain('Please choose one file at a time')
-    expect(actions()).toHaveLength(0)
+    expect(sent).toEqual(['C:/a.txt'])
+    vi.mocked(open).mockResolvedValue(['C:/c.txt', 'C:/d.txt'])
+    await wrapper.get('.transfer-drop-zone').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('d.txt')
+    expect(sent).toEqual(['C:/a.txt'])
+    for (const id of ['1', '2', '3', '4']) {
+      result = { id, error: id === '2' ? 'Rejected by recipient' : null }
+      activeId = null
+      await vi.advanceTimersByTimeAsync(500)
+    }
+    expect(sent).toEqual(['C:/a.txt', 'C:/b.txt', 'C:/c.txt', 'C:/d.txt'])
+    expect(wrapper.text()).toContain('Rejected by recipient')
+    expect(wrapper.findAll('.transfer-queue .sent')).toHaveLength(3)
+    expect(actions().every(([, args]) => (args as { action: { kind: string } }).action.kind === 'sendFile')).toBe(true)
   })
 
   it('opens the temporary channel using only the paired record id, then sends automatically', async () => {
@@ -193,7 +253,7 @@ describe('DeviceTransferPanel', () => {
     await flushPromises()
     await wrapper.get('.transfer-drop-zone').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('File transfer is connected to another device.')
     expect(actions()).toHaveLength(0)
     wrapper.unmount()
     await flushPromises()
@@ -226,7 +286,7 @@ describe('DeviceTransferPanel', () => {
     vi.mocked(invoke).mockResolvedValue({ ...transferState(), incomingRequest: device })
     const wrapper = panel(false)
     await flushPromises()
-    expect(wrapper.emitted('incoming')).toEqual([[device]])
+    expect(wrapper.text()).toContain('photo.png')
     expect(open).not.toHaveBeenCalled()
     expect(actions()).toHaveLength(0)
   })
@@ -242,17 +302,18 @@ describe('DeviceTransferPanel', () => {
     await flushPromises()
     await wrapper.get('.transfer-drop-zone').trigger('click')
     await flushPromises()
-    expect(wrapper.emitted('incoming')).toEqual([[device]])
+    expect(wrapper.text()).toContain('Receive photo.png')
+    expect(wrapper.text()).toContain('Queued')
     expect(actions()).toHaveLength(0)
   })
 
-  it('shows recipient acceptance separately from byte transfer and suppresses additional drops', async () => {
+  it('shows recipient acceptance separately and queues additional drops', async () => {
     let started = false
     vi.mocked(open).mockResolvedValue('C:\\photo.png')
     vi.mocked(invoke).mockImplementation(async (command, args) => {
       if (command === 'get_device_transfer_target') return target
       if (command === 'invoke_device_transfer' && (args as { action: { kind: string } }).action.kind === 'sendFile') started = true
-      return { ...outgoingState(), transfer: started ? { name: 'photo.png', completed: 0, total: 1024, receiving: false, phase: 'WaitingAcceptance' } : null }
+      return { ...outgoingState(), startedFileId: started ? '1' : undefined, outgoingId: started ? '1' : null, transfer: started ? { name: 'photo.png', completed: 0, total: 1024, receiving: false, phase: 'WaitingAcceptance' } : null }
     })
     const wrapper = panel(false)
     await flushPromises()
@@ -264,6 +325,32 @@ describe('DeviceTransferPanel', () => {
     dropHandler({ payload: { type: 'drop', paths: ['C:\\second.txt'], position: new PhysicalPosition(150, 150) } })
     await flushPromises()
     expect(actions()).toHaveLength(1)
+    expect(wrapper.text()).toContain('second.txt')
+    expect(wrapper.get('footer button:last-child').text()).toBe('Cancel sending')
+    await wrapper.get('footer button:last-child').trigger('click')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(actions()).toHaveLength(2)
+    expect(actions()[1][1]).toEqual({ peerId: device.id, action: { kind: 'disconnect' } })
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('lets the title bar cancel a running send without starting the next file', async () => {
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === 'get_device_transfer_target') return target
+      if (!args) return outgoingState()
+      return { ...outgoingState(), startedFileId: '1', outgoingId: '1',
+        transfer: { name: 'a.png', completed: 50, total: 100, receiving: false, phase: 'Transferring' } }
+    })
+    const wrapper = panel(false, ['D:/a.png', 'D:/b.pdf'])
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(wrapper.get('progress').attributes('value')).toBe('50')
+    await wrapper.get('.modal-x').trigger('click')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(invoke).not.toHaveBeenCalledWith('quick_transfer_feedback', { phase: 'success' })
+    expect(actions()).toHaveLength(2)
+    expect(actions()[1][1]).toEqual({ peerId: device.id, action: { kind: 'disconnect' } })
+    expect(wrapper.emitted('close')).toHaveLength(1)
   })
 
   it('formats receiving progress with automatic units', async () => {
@@ -279,13 +366,14 @@ describe('DeviceTransferPanel', () => {
     expect(wrapper.get('progress').attributes('max')).toBe(String(20 * 1024 ** 2))
   })
 
-  it('shows only the success outcome after this transfer completes', async () => {
+  it('shows success for a completed outgoing file', async () => {
     let started = false
     vi.mocked(open).mockResolvedValue('C:\\photo.png')
     vi.mocked(invoke).mockImplementation(async (command, args) => {
       if (command === 'get_device_transfer_target') return target
       if (command === 'invoke_device_transfer' && (args as { action: { kind: string } }).action.kind === 'sendFile') started = true
-      return { ...outgoingState(), lastCompleted: started ? 'photo.png' : null, lastError: 'stale connection detail' }
+      return { ...outgoingState(), startedFileId: started ? '1' : undefined,
+        outgoingResult: started ? { id: '1', error: null } : null, lastError: 'stale connection detail' }
     })
     const wrapper = panel(false)
     await flushPromises()
@@ -293,7 +381,8 @@ describe('DeviceTransferPanel', () => {
     await flushPromises()
     await vi.advanceTimersByTimeAsync(500)
     expect(wrapper.get('.transfer-success').text()).toContain('Transfer successful')
-    expect(wrapper.text()).not.toMatch(/Connected|photo.png|stale connection detail|File receiving settings/)
+    expect(wrapper.text()).not.toMatch(/Connected|stale connection detail/)
+    expect(wrapper.findAll('.transfer-queue .sent')).toHaveLength(1)
   })
 
   it('does not send if the picker resolves after unmounting and stops native listening', async () => {

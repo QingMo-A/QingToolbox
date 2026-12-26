@@ -23,7 +23,7 @@ describe('QSidebarLayout localization and icons', () => {
     setActivePinia(createPinia()); const wrapper = mountSidebar()
     expect(wrapper.findAll('nav .q-fluent-icon').length).toBeGreaterThanOrEqual(4)
     expect(wrapper.get('.q-brand img').attributes('src')).toContain('data:image/svg+xml')
-    expect(wrapper.text()).toContain('Running modules'); expect(wrapper.text()).toContain('Settings')
+    expect(wrapper.text()).toContain('Settings')
     expect(wrapper.get('[aria-label="Pin sidebar"]').attributes('title')).toBe('Pin sidebar')
   })
 
@@ -61,16 +61,17 @@ describe('QSidebarLayout localization and icons', () => {
   it('reactively localizes navigation, link titles, workspace, and pin state', async () => {
     const pinia=createPinia(); setActivePinia(pinia); const store=useSettingsStore(); const wrapper=mount(QSidebarLayout,{global:{plugins:[pinia],stubs:{RouterLink:{props:['to'],template:'<a :data-to="to"><slot/></a>'}}}})
     store.complete(snapshot(true,'zh-CN','system')); await wrapper.vm.$nextTick()
-    expect(wrapper.text()).toContain('首页'); expect(wrapper.text()).toContain('运行中模块'); expect(wrapper.get('nav').attributes('aria-label')).toBe('工作区')
+    expect(wrapper.text()).toContain('首页'); expect(wrapper.get('nav').attributes('aria-label')).toBe('工作区')
     expect(wrapper.get('a[data-to="/modules"]').attributes('title')).toBe('模块')
+    expect(wrapper.get('a[data-to="/island"]').attributes('title')).toBe('灵动岛')
     await wrapper.get('[aria-label="固定侧边栏"]').trigger('click'); expect(wrapper.get('[aria-label="取消固定侧边栏"]').attributes('title')).toBe('取消固定侧边栏')
     store.complete(snapshot(true,'en-US')); await wrapper.vm.$nextTick(); expect(wrapper.text()).toContain('Home'); expect(wrapper.get('nav').attributes('aria-label')).toBe('Workspace')
   })
 
   it('shows diagnostics only for a Development host', async () => {
     const pinia=createPinia(); setActivePinia(pinia); const app=useAppStore(); const wrapper=mount(QSidebarLayout,{global:{plugins:[pinia],stubs:{RouterLink:{props:['to'],template:'<a :data-to="to"><slot/></a>'}}}})
-    expect(wrapper.findAll('a').map(link=>link.attributes('data-to'))).toEqual(['/','/modules','/devices','/running','/logs','/settings'])
+    expect(wrapper.findAll('a').map(link=>link.attributes('data-to'))).toEqual(['/','/modules','/apps','/devices','/island','/logs','/settings'])
     app.rebuild({environmentKind:'Development',environmentDisplayName:'Development',hostVersion:'1',protocolVersion:4,totalModuleCount:0,validModuleCount:0,runningModuleCount:0,generatedAt:new Date().toISOString()}); await wrapper.vm.$nextTick()
-    expect(wrapper.findAll('a').map(link=>link.attributes('data-to'))).toEqual(['/','/modules','/devices','/running','/logs','/diagnostics','/settings'])
+    expect(wrapper.findAll('a').map(link=>link.attributes('data-to'))).toEqual(['/','/modules','/apps','/devices','/island','/logs','/diagnostics','/settings'])
   })
 })

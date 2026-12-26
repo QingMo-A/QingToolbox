@@ -76,6 +76,22 @@ describe('global incoming file requests', () => {
     expect(vi.mocked(invoke).mock.calls.every(([command]) => command === 'get_device_transfer_state')).toBe(true)
   })
 
+  it('keeps the outgoing panel for the same peer and restores it after another peer closes', async () => {
+    const value = controller()
+    vi.mocked(invoke).mockResolvedValue({ incomingRequest: null })
+    await value.openOutgoing(device)
+    const outgoing = value.request.value
+    value.showIncoming(device)
+    expect(value.request.value).toBe(outgoing)
+    const other = { id: 'another-phone', name: 'Other phone' }
+    value.showIncoming(other)
+    expect(value.request.value).toEqual({ device: other, incoming: true })
+    expect(value.pausedOutgoing.value).toBe(outgoing)
+    value.closeRequest()
+    expect(value.request.value).toBe(outgoing)
+    expect(value.pausedOutgoing.value).toBeNull()
+  })
+
   it('does not resurrect a dialog after disposal or leave the timer running', async () => {
     const value = controller()
     let finish!: (state: unknown) => void

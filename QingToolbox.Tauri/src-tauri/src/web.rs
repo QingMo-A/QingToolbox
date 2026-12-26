@@ -382,7 +382,7 @@ pub fn open_module_window<R: Runtime>(
     Ok(())
 }
 
-fn parse_route(path: &str) -> Option<(&str, &str)> {
+pub(crate) fn parse_route(path: &str) -> Option<(&str, &str)> {
     let path = path.strip_prefix('/')?;
     let (module_id, route) = path.split_once('/')?;
     if !valid_segment(module_id) || route.is_empty() || route.contains(['\\', '%', '?', '#']) {
@@ -409,7 +409,7 @@ fn valid_segment(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
 }
 
-fn route_is_allowed(route: &str, entry: &str) -> bool {
+pub(crate) fn route_is_allowed(route: &str, entry: &str) -> bool {
     if route == entry {
         return true;
     }

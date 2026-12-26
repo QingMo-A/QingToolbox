@@ -64,6 +64,7 @@ pub struct SettingsSnapshot {
     pub startup_fullscreen: bool,
     pub info_popup_corner: String,
     pub info_popup_animation: bool,
+    pub floating_badge_size: u32,
     pub info_popup_duration_ms: u32,
     pub info_popup_dismiss_seconds: u32,
     pub toggle_hotkey: String,
@@ -95,6 +96,7 @@ pub struct SettingsUpdate {
     pub startup_fullscreen: Option<bool>,
     pub info_popup_corner: Option<String>,
     pub info_popup_animation: Option<bool>,
+    pub floating_badge_size: Option<u32>,
     pub info_popup_duration_ms: Option<u32>,
     pub info_popup_dismiss_seconds: Option<u32>,
     pub toggle_hotkey: Option<String>,
@@ -124,6 +126,7 @@ struct Settings {
     startup_fullscreen: bool,
     info_popup_corner: String,
     info_popup_animation: bool,
+    floating_badge_size: u32,
     info_popup_duration_ms: u32,
     info_popup_dismiss_seconds: u32,
     toggle_hotkey: String,
@@ -159,6 +162,7 @@ impl Default for Settings {
             startup_fullscreen: false,
             info_popup_corner: "rightTop".to_string(),
             info_popup_animation: true,
+            floating_badge_size: 60,
             info_popup_duration_ms: 380,
             info_popup_dismiss_seconds: 15,
             toggle_hotkey: "Ctrl+Alt+Space".to_string(),
@@ -199,6 +203,7 @@ struct SettingsDocument {
     startup_fullscreen: Option<bool>,
     info_popup_corner: Option<String>,
     info_popup_animation: Option<bool>,
+    floating_badge_size: Option<u32>,
     info_popup_duration_ms: Option<u32>,
     info_popup_dismiss_seconds: Option<u32>,
     #[serde(alias = "ToggleHotkey", alias = "GlobalHotkey")]
@@ -237,6 +242,7 @@ impl From<&Settings> for SettingsDocument {
             startup_fullscreen: Some(settings.startup_fullscreen),
             info_popup_corner: Some(settings.info_popup_corner.clone()),
             info_popup_animation: Some(settings.info_popup_animation),
+            floating_badge_size: Some(settings.floating_badge_size),
             info_popup_duration_ms: Some(settings.info_popup_duration_ms),
             info_popup_dismiss_seconds: Some(settings.info_popup_dismiss_seconds),
             toggle_hotkey: Some(settings.toggle_hotkey.clone()),
@@ -319,6 +325,7 @@ impl SettingsStore {
             startup_fullscreen: self.settings.startup_fullscreen,
             info_popup_corner: self.settings.info_popup_corner.clone(),
             info_popup_animation: self.settings.info_popup_animation,
+            floating_badge_size: self.settings.floating_badge_size,
             info_popup_duration_ms: self.settings.info_popup_duration_ms,
             info_popup_dismiss_seconds: self.settings.info_popup_dismiss_seconds,
             toggle_hotkey: self.settings.toggle_hotkey.clone(),
@@ -443,6 +450,12 @@ impl SettingsStore {
         }
         if let Some(value) = update.info_popup_animation {
             candidate.info_popup_animation = value;
+        }
+        if let Some(size) = update.floating_badge_size {
+            if !(40..=100).contains(&size) {
+                return Err(SettingsError { code: "badgeSizeInvalid", message: "悬浮标大小须在 40–100 之间。".into() });
+            }
+            candidate.floating_badge_size = size;
         }
         if let Some(value) = update.info_popup_duration_ms {
             if !(100..=2000).contains(&value) {
@@ -635,6 +648,7 @@ fn settings_from_document(document: &SettingsDocument) -> Settings {
             .unwrap_or("rightTop")
             .to_string(),
         info_popup_animation: document.info_popup_animation.unwrap_or(true),
+        floating_badge_size: document.floating_badge_size.filter(|v| (40..=100).contains(v)).unwrap_or(60),
         info_popup_duration_ms: document
             .info_popup_duration_ms
             .filter(|value| (100..=2000).contains(value))
@@ -943,6 +957,7 @@ mod tests {
             startup_fullscreen: None,
             info_popup_corner: None,
             info_popup_animation: None,
+            floating_badge_size: None,
             info_popup_duration_ms: None,
             info_popup_dismiss_seconds: None,
             toggle_hotkey: Some("Ctrl+Alt+Space".to_string()),
@@ -1099,6 +1114,19 @@ mod tests {
             vec!["qing.test"]
         );
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn badge_size_persists_and_rejects_out_of_range() {
+        let (dir, path) = test_path("badge-size");
+        let mut store = SettingsStore::from_path(Some(path.clone()));
+        assert_eq!(store.snapshot().floating_badge_size, 60);
+        store.update(SettingsUpdate { floating_badge_size: Some(84), ..Default::default() }).unwrap();
+        for size in [39, 101] {
+            assert!(store.update(SettingsUpdate { floating_badge_size: Some(size), ..Default::default() }).is_err());
+        }
+        assert_eq!(SettingsStore::from_path(Some(path)).snapshot().floating_badge_size, 84);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
