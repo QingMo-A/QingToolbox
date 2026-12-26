@@ -1,5 +1,6 @@
 import '@qingtoolbox/module-ui/module.css'
 import './styles.css'
+import './board-controls.css'
 import { createApp } from 'vue'
 import { adoptHostAppearance } from '@qingtoolbox/module-ui'
 import { getContext } from './bridge'

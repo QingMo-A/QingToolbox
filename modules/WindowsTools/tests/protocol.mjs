@@ -37,7 +37,7 @@ try {
   const hello = await request('module.hello.request', { moduleId: 'qing.windowstools', nonce: 'test-nonce-v1' })
   assert.equal(hello.payload.lifecycleVersion, 1)
   assert.equal(hello.payload.moduleId, 'qing.windowstools')
-  assert.equal(hello.payload.version, '0.1.1')
+  assert.equal(hello.payload.version, '0.1.2')
   const initialTable = await tableReady()
   assert.equal(initialTable.rows.length, 1)
   assert.equal(initialTable.checkOnStartup, false)

@@ -40,6 +40,18 @@ beforeEach(() => { vi.clearAllMocks() })
 afterEach(() => { for (const w of wrappers.splice(0)) w.unmount(); document.body.innerHTML = '' })
 
 describe('Windows Tools explicit consent and association table', () => {
+  it('distinguishes a saved player target from the actual default and filters drift',async()=>{
+    const table = initialTable()
+    Object.assign(table,{media:[['Image','jpg png']], watchPlayer:true})
+    Object.assign(table.rows[0]!,{extension:'.jpg',executable:'C:\\Apps\\QingPlayer.exe',status:'changed'})
+    Object.assign(table.rows[1]!,{extension:'.png',executable:'C:\\Apps\\QingPlayer.exe',currentExecutable:'C:\\Apps\\QingPlayer.exe',status:'matched'})
+    const w=await render(initial(),table)
+    expect(w.text()).toContain('1 / 2 种格式')
+    await button(w,'待处理 1').trigger('click')
+    expect(w.findAll('tbody tr')).toHaveLength(1)
+    await button(w,'去 Windows 确认 ↗').trigger('click')
+    expect(mock.call).toHaveBeenCalledWith('openSettings',{page:'qingPlayer'})
+  })
   it('only reads on mount and never mutates when a confirmation is cancelled', async () => {
     const w = await render()
     expect(mock.call.mock.calls.every(c => ['getState', 'getAssociationTable'].includes(c[0]))).toBe(true)

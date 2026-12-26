@@ -1,0 +1,26 @@
+.custom-palette-row{display:flex;align-items:center;gap:10px;flex-basis:100%;width:100%;min-width:0;margin-top:2px}
+.custom-palette-row>span{font-size:11px;color:var(--q-text-muted);white-space:nowrap}
+.custom-swatches{overflow-x:auto;min-width:0;flex:1;padding:6px 4px;scrollbar-width:thin;scrollbar-color:var(--q-border-strong) transparent}
+.custom-swatches button{flex:none;width:19px;height:19px;border-radius:6px}
+.add-color{display:grid;place-items:center;width:27px;height:27px;flex:none;border:1px dashed var(--q-border-strong);border-radius:8px;background:var(--q-surface-soft);color:var(--q-brand);font-size:19px;line-height:1;transition:background .15s,transform .15s}
+.add-color:hover:not(:disabled){background:var(--q-brand-soft);transform:translateY(-1px)}
+.add-color:disabled{opacity:.35}
+.floating-tools .palette{flex:1;min-width:0;column-gap:12px;row-gap:6px}
+.floating-tools .tool span{line-height:13px}
+.floating-tools .tool small{display:block;font-size:8px;line-height:10px;opacity:.6;max-width:70px;overflow:hidden;text-overflow:ellipsis}
+.floating-tools .apply-style{align-self:flex-start;margin-top:6px}
+.floating-tools .custom-palette-row{gap:9px}
+.floating-tools .custom-palette-row>span{font-size:10px}
+.floating-tools .custom-swatches{gap:7px}
+.floating-tools .custom-swatches button{width:18px;height:18px}
+.floating-tools .width-control input{width:58px}
+.floating-tools.is-configuring{opacity:.15;pointer-events:none}
+.native-board .q-modal-layer.shortcut-layer{background:transparent;backdrop-filter:none}
+.native-board .shortcut-layer .q-modal-card{max-height:calc(100vh - 28px)}
+.shortcut-record{display:grid;gap:9px;font-size:12px;color:var(--q-text-muted)}
+.shortcut-record input{text-align:center;height:58px;font:600 20px Consolas,monospace;color:var(--q-brand);background:var(--q-surface-soft);cursor:pointer}
+.shortcut-error{font-size:12px;color:var(--q-danger)}
+.drawing-surface.is-filling canvas{cursor:wait}
+.floating-tools .tool-details input{height:22px;line-height:14px;outline-offset:0}
+@media(max-width:1050px){.floating-tools .tool{padding:7px 5px}.floating-tools .tool span{display:none}.floating-tools .width-control input{width:50px}}
+@media(max-width:740px){.custom-palette-row>span{font-size:10px}.custom-palette-row{gap:6px}.floating-tools .palette{gap:6px}.floating-tools .apply-style{font-size:9px}.floating-tools .shortcut-label{display:none}}

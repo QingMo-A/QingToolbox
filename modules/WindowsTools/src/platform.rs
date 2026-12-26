@@ -145,6 +145,7 @@ pub fn open_settings(page: &str) -> Result<(), String> {
         "update" => "ms-settings:windowsupdate",
         "firewall" => "windowsdefender://network",
         "defaults" => "ms-settings:defaultapps",
+        "qingPlayer" => "ms-settings:defaultapps?registeredAppUser=QingPlayer",
         "registered" => "ms-settings:defaultapps?registeredAppUser=QingToolbox.WindowsTools",
         _ => return Err("不支持的设置页面。".into()),
     };

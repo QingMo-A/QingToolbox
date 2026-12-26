@@ -100,6 +100,49 @@ pub fn validate_executable(executable: &str) -> Result<(), String> {
     }
     Ok(())
 }
+pub fn player_path() -> Option<String> {
+    let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+        .join(r"Programs\QingPlayer\QingPlayer.exe");
+    let exe = path.to_str()?;
+    validate_executable(exe).ok()?;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let registered: String = hkcu
+        .open_subkey(r"Software\RegisteredApplications")
+        .ok()?
+        .get_value("QingPlayer")
+        .ok()?;
+    if !registered.eq_ignore_ascii_case(r"Software\QingMo-A\QingPlayer\Capabilities") {
+        return None;
+    }
+    let types = hkcu
+        .open_subkey(format!(r"{registered}\FileAssociations"))
+        .ok()?;
+    for (kind, exts) in MEDIA {
+        let id = format!("QingPlayer.{kind}");
+        let command: String = hkcu
+            .open_subkey(format!(r"Software\Classes\{id}\shell\open\command"))
+            .ok()?
+            .get_value("")
+            .ok()?;
+        if !command.eq_ignore_ascii_case(&format!(r#""{exe}" "%1""#)) {
+            return None;
+        }
+        for ext in exts.split_whitespace() {
+            let prog: String = types.get_value(format!(".{ext}")).ok()?;
+            if !prog.eq_ignore_ascii_case(&id) {
+                return None;
+            }
+        }
+    }
+    Some(exe.into())
+}
+
+pub const MEDIA: &[(&str, &str)] = &[
+    ("Image", "jpg jpeg png webp gif bmp avif ico jfif"),
+    ("Video", "mp4 m4v webm mov mkv avi wmv flv ts m2ts mpg mpeg"),
+    ("Audio", "mp3 flac m4a aac wav ogg opus wma oga"),
+];
+
 pub fn register(value: &str, executable: &str) -> Result<Value, String> {
     let ext = extension(value)?;
     validate_executable(executable)?;

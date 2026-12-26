@@ -50,6 +50,10 @@ struct Document {
     rows: Vec<Entry>,
     check_on_startup: bool,
     prepare_on_startup: bool,
+    #[serde(default)]
+    watch_player: bool,
+    #[serde(default)]
+    player_matches: BTreeSet<String>,
 }
 impl Default for Document {
     fn default() -> Self {
@@ -65,6 +69,8 @@ impl Default for Document {
                 .collect(),
             check_on_startup: true,
             prepare_on_startup: false,
+            watch_player: false,
+            player_matches: BTreeSet::new(),
         }
     }
 }
@@ -200,10 +206,13 @@ enum Command {
     Remove(Vec<String>),
     Target(Vec<String>, String),
     Preferences(bool, bool),
+    Player,
+    Watch(bool),
     Check(Vec<String>),
     Register(Vec<String>),
 }
 struct State {
+    active: bool,
     document: Option<Document>,
     checked: BTreeMap<String, Checked>,
     busy: bool,
@@ -219,7 +228,9 @@ impl State {
             let checked = self.checked.get(&entry.extension).cloned().unwrap_or_else(|| Checked { status: if entry.executable.is_some() { "unchecked" } else { "unconfigured" }.into(), ..Checked::default() });
             json!({ "extension":entry.extension,"label":entry.label,"executable":entry.executable,"currentApplication":checked.application,"currentExecutable":checked.executable,"status":checked.status,"error":checked.error })
         }).collect::<Vec<_>>()).unwrap_or_default();
-        json!({ "rows":rows,"checkOnStartup":self.document.as_ref().is_some_and(|d| d.check_on_startup),"prepareOnStartup":self.document.as_ref().is_some_and(|d| d.prepare_on_startup),"busy":self.busy,"revision":self.revision,"checkedAt":self.checked_at,"message":self.message,"error":self.error,"pendingConfirmation":self.pending })
+        json!({ "rows":rows,"checkOnStartup":self.document.as_ref().is_some_and(|d| d.check_on_startup),"prepareOnStartup":self.document.as_ref().is_some_and(|d| d.prepare_on_startup),"busy":self.busy,"revision":self.revision,"checkedAt":self.checked_at,"message":self.message,"error":self.error,"pendingConfirmation":self.pending,
+            "watchPlayer": self.document.as_ref().is_some_and(|d| d.watch_player),
+            "media": association::MEDIA })
     }
 }
 pub struct Manager {
@@ -229,6 +240,7 @@ pub struct Manager {
 impl Manager {
     pub fn new(directory: PathBuf) -> Self {
         let state = Arc::new(Mutex::new(State {
+            active: false,
             document: None,
             checked: BTreeMap::new(),
             busy: true,
@@ -260,14 +272,29 @@ impl Manager {
                 s.busy = false;
                 s.revision += 1;
             }
-            while let Ok(command) = receiver.recv() {
-                process(&shared, &path, command, false);
+            let interval = std::time::Duration::from_secs(15);
+            let mut deadline = std::time::Instant::now() + interval;
+            loop {
+                if std::time::Instant::now() >= deadline {
+                    monitor(&shared, &path);
+                    deadline = std::time::Instant::now() + interval;
+                }
+                match receiver
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                {
+                    Ok(command) => process(&shared, &path, command, false),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                }
                 let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
                 s.busy = false;
                 s.revision += 1;
             }
         });
         Self { state, sender }
+    }
+    pub fn set_active(&self, active: bool) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).active = active;
     }
     pub fn snapshot(&self) -> Value {
         self.state
@@ -295,6 +322,10 @@ impl Manager {
                 .map(|s| s.into_iter().collect())
         }
         let command = match method {
+            "setPlayerDefaults" if payload["confirmed"] == true => Command::Player,
+            "watchPlayerDefaults" => {
+                Command::Watch(payload["enabled"].as_bool().ok_or("请选择是否监测。")?)
+            }
             "addAssociationRows" => Command::Add(
                 strings(payload, "extensions", false)?,
                 label(payload["label"].as_str().unwrap_or("自定义"))?,
@@ -336,6 +367,109 @@ impl Manager {
             return Err("关联表后台任务不可用。".into());
         }
         Ok(state.snapshot())
+    }
+}
+
+fn configure_player(doc: &mut Document, exe: &str) -> Result<Vec<Entry>, String> {
+    let mut ids = Vec::new();
+    for (kind, exts) in association::MEDIA {
+        let category = match *kind {
+            "Image" => "图片",
+            "Video" => "视频",
+            _ => "音频",
+        };
+        for ext in exts.split_whitespace() {
+            let extension = format!(".{ext}");
+            if let Some(row) = doc.rows.iter_mut().find(|e| e.extension == extension) {
+                row.executable = Some(exe.into());
+            } else {
+                doc.rows.push(Entry {
+                    extension: extension.clone(),
+                    label: format!("{} {category}", ext.to_uppercase()),
+                    executable: Some(exe.into()),
+                });
+            }
+            ids.push(extension);
+        }
+    }
+    if doc.rows.len() > MAX_ROWS {
+        return Err("添加青影格式后将超过 128 项，请先移除一些后缀。".into());
+    }
+    doc.watch_player = true;
+    selection(doc, &ids, false)
+}
+
+// Never treat an incomplete first setup as a change.
+fn update_matches(previous: &mut BTreeSet<String>, results: &[(String, Checked)]) -> bool {
+    let mut changed = false;
+    for (ext, result) in results {
+        match result.status.as_str() {
+            "matched" => {
+                previous.insert(ext.clone());
+            }
+            "changed" => {
+                changed |= previous.remove(ext);
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
+fn monitor(shared: &Arc<Mutex<State>>, path: &Path) {
+    let doc = {
+        let s = shared.lock().unwrap_or_else(|e| e.into_inner());
+        if !s.active || s.busy {
+            return;
+        }
+        let Some(doc) = s.document.as_ref().filter(|d| d.watch_player) else {
+            return;
+        };
+        doc.clone()
+    };
+    let Some(exe) = association::player_path() else {
+        return;
+    };
+    let tracked = doc.rows.iter().filter(|row| {
+        same_application(&exe, row.executable.as_deref())
+            && association::MEDIA.iter().any(|(_, exts)| {
+                exts.split_whitespace()
+                    .any(|v| Some(v) == row.extension.strip_prefix('.'))
+            })
+    });
+    let results: Vec<_> = tracked
+        .map(|row| (row.extension.clone(), check(row, &association::inspect)))
+        .collect();
+    let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+    if !s.active || s.busy || results.is_empty() {
+        return;
+    }
+    let mut next = doc;
+    let before = next.player_matches.clone();
+    let changed = update_matches(&mut next.player_matches, &results);
+    if next.player_matches != before {
+        if let Err(e) = save(path, &next) {
+            s.error = Some(e);
+            return;
+        }
+        s.document = Some(next);
+    }
+    if !changed
+        && results.iter().all(|(_, result)| result.status == "matched")
+        && s.message.starts_with("青影的默认打开方式有变化")
+    {
+        s.message = "青影关联已恢复。".into();
+    }
+    s.pending
+        .retain(|ext| !results.iter().any(|(id, _)| id == ext));
+    s.checked.extend(results);
+    s.revision += 1;
+    if changed {
+        s.message = "青影的默认打开方式有变化，请在 Windows 中确认恢复。".into();
+        drop(s);
+        if let Err(e) = crate::platform::open_settings("qingPlayer") {
+            shared.lock().unwrap_or_else(|e| e.into_inner()).error = Some(e);
+        }
     }
 }
 
@@ -416,6 +550,25 @@ fn process_with(
         let mut checking = false;
         let mut message = String::new();
         let entries = match command {
+            Command::Player => {
+                let exe = association::player_path()
+                    .ok_or("未找到完整的青影应用注册，请先安装或修复青影。")?;
+                let entries = configure_player(&mut doc, &exe)?;
+                save(path, &doc)?;
+                message = "已保存青影目标，默认值以 Windows 设置为准。".into();
+                entries
+            }
+            Command::Watch(enabled) => {
+                doc.watch_player = enabled;
+                save(path, &doc)?;
+                message = if enabled {
+                    "已开启青影关联监测。"
+                } else {
+                    "已暂停青影关联监测。"
+                }
+                .into();
+                vec![]
+            }
             Command::Check(ids) => {
                 checking = true;
                 register = prepare;
@@ -427,6 +580,7 @@ fn process_with(
                 selection(&doc, &ids, false)?
             }
             Command::Target(ids, executable) => {
+                doc.player_matches.retain(|ext| !ids.contains(ext));
                 association::validate_executable(&executable)?;
                 selection(&doc, &ids, false)?;
                 for row in &mut doc.rows {
@@ -473,6 +627,7 @@ fn process_with(
                 vec![]
             }
             Command::Remove(ids) => {
+                doc.player_matches.retain(|ext| !ids.contains(ext));
                 selection(&doc, &ids, false)?;
                 doc.rows.retain(|r| !ids.contains(&r.extension));
                 save(path, &doc)?;
@@ -490,14 +645,36 @@ fn process_with(
         let mut checked = BTreeMap::new();
         let mut pending = Vec::new();
         let mut failures = 0;
+        let player = if doc.watch_player || register {
+            association::player_path()
+        } else {
+            None
+        };
+        let mut save_matches = false;
         for entry in entries {
             let mut result = check(&entry, inspect);
+            let player_target = player.as_ref().is_some_and(|exe| {
+                same_application(exe, entry.executable.as_deref())
+                    && association::MEDIA.iter().any(|(_, exts)| {
+                        exts.split_whitespace()
+                            .any(|v| Some(v) == entry.extension.strip_prefix('.'))
+                    })
+            });
+            if doc.watch_player && player_target && result.status == "matched" {
+                save_matches |= doc.player_matches.insert(entry.extension.clone());
+            }
             let should_register = register
                 && entry.executable.is_some()
                 && result.status != "matched"
                 && (!prepare || matches!(result.status.as_str(), "changed" | "unassigned"));
             if should_register {
-                match register_candidate(&entry.extension, entry.executable.as_ref().unwrap()) {
+                // Qing Player already owns its classes. Don't create duplicate candidates.
+                let prepared = if player_target {
+                    Ok(Value::Null)
+                } else {
+                    register_candidate(&entry.extension, entry.executable.as_ref().unwrap())
+                };
+                match prepared {
                     Ok(_) => {
                         result.status = "needsConfirmation".into();
                         pending.push(entry.extension.clone());
@@ -512,6 +689,9 @@ fn process_with(
                 failures += 1;
             }
             checked.insert(entry.extension, result);
+        }
+        if save_matches {
+            save(path, &doc)?;
         }
         if register {
             message = if pending.is_empty() && failures == 0 {
@@ -562,6 +742,43 @@ fn process_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn player_targets_are_scoped_and_drift_is_edge_triggered() {
+        let mut doc = Document::default();
+        let exe = r"C:\Example\QingPlayer.exe";
+        for _ in 0..2 {
+            assert_eq!(configure_player(&mut doc, exe).unwrap().len(), 30);
+            assert_eq!(
+                doc.rows.iter().filter(|r| r.executable.is_some()).count(),
+                30
+            );
+        }
+        assert!(doc
+            .rows
+            .iter()
+            .find(|r| r.extension == ".pdf")
+            .unwrap()
+            .executable
+            .is_none());
+        let mut history = BTreeSet::new();
+        let mut sample = |status: &str| {
+            update_matches(
+                &mut history,
+                &[(
+                    ".png".into(),
+                    Checked {
+                        status: status.into(),
+                        ..Default::default()
+                    },
+                )],
+            )
+        };
+        assert!(!sample("changed"));
+        assert!(!sample("matched"));
+        assert!(!sample("unknown"));
+        assert!(sample("changed"));
+        assert!(!sample("changed"));
+    }
     #[test]
     fn defaults_are_bounded_and_normalized() {
         let doc = Document::default();
@@ -643,11 +860,14 @@ mod tests {
             })
             .collect();
         let state = Arc::new(Mutex::new(State {
+            active: false,
             document: Some(Document {
                 rows,
                 schema_version: 1,
                 check_on_startup: true,
                 prepare_on_startup: true,
+                watch_player: false,
+                player_matches: BTreeSet::new(),
             }),
             checked: BTreeMap::new(),
             busy: false,

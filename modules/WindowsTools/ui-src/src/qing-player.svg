@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+  <title>青影 · Qing Player</title>
+  <defs>
+    <linearGradient id="case" x1="18" y1="2" x2="101" y2="124" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#184456"/>
+      <stop offset=".48" stop-color="#0a2336"/>
+      <stop offset="1" stop-color="#080f24"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".35" y2="1">
+      <stop stop-color="#99fff4" stop-opacity=".58"/>
+      <stop offset=".56" stop-color="#68cddb" stop-opacity=".13"/>
+      <stop offset="1" stop-color="#7799de" stop-opacity=".36"/>
+    </linearGradient>
+    <linearGradient id="reel" x1="46" y1="17" x2="78" y2="105" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#a4ffe2"/>
+      <stop offset=".38" stop-color="#30eaca"/>
+      <stop offset=".7" stop-color="#14bbdc"/>
+      <stop offset="1" stop-color="#4378ff"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="69" y1="102" x2="85" y2="88" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#132878" stop-opacity="0"/>
+      <stop offset="1" stop-color="#101c66"/>
+    </linearGradient>
+    <linearGradient id="tail" x1="69" y1="76" x2="105" y2="109" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#f0fff2"/>
+      <stop offset=".45" stop-color="#7bffde"/>
+      <stop offset="1" stop-color="#1cddcf"/>
+    </linearGradient>
+    <linearGradient id="play" x1="56" y1="43" x2="66" y2="78" gradientUnits="userSpaceOnUse">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="#cefffa"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#case)" stroke="url(#edge)" stroke-width="1.5"
+    d="M64 3C91 3 104 3 114.5 13.5S125 37 125 64 125 104 114.5 114.5 91 125 64 125 24 125 13.5 114.5 3 91 3 64 3 24 13.5 13.5 37 3 64 3Z"/>
+  <circle cx="61" cy="61" r="36" fill="none" stroke="url(#reel)" stroke-width="16"/>
+  <path fill="#e3fffb" opacity=".35" d="M17 61A44 44 0 0 1 98.6 38.1C80 13 39 15 17 61Z"/>
+  <path fill="#1a3cb6" opacity=".24" d="M20.8 78.9A44 44 0 0 0 78 101.6L74.3 97.1Q44 102 20.8 78.9Z"/>
+  <path fill="url(#fold)" d="M61 89A28 28 0 0 0 82 79.5L93.8 90.3A44 44 0 0 1 61 105Z"/>
+  <path fill="url(#tail)" d="M69 82C67.6 80.4 68.6 78 70.8 78H81C87.3 78 90 80 94.2 84.9L110.5 104.4C111.9 106.1 110.8 108.5 108.5 108.5H98.6C92.8 108.5 89 106.3 85.3 101.9Z"/>
+  <path fill="url(#play)" d="M50 48C50 44.2 53 42.6 56.4 44.5L78 56.9C81 58.6 81 62.4 78 64.1L56.4 76.5C53 78.4 50 76.8 50 73Z"/>
+</svg>

@@ -75,6 +75,8 @@ fn invoke(
     match method {
         "getAssociationTable" => Ok(table.snapshot()),
         "addAssociationRows"
+        | "setPlayerDefaults"
+        | "watchPlayerDefaults"
         | "addCommonAssociations"
         | "removeAssociationRows"
         | "setAssociationTarget"
@@ -197,7 +199,7 @@ fn main() {
                 let Some(active) = req.payload["active"].as_bool() else {
                     break;
                 };
-                // No background tweaks or reapplication on enable/disable.
+                table.set_active(active);
                 reply(
                     &mut out,
                     "module.lifecycle.response",

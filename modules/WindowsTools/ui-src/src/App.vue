@@ -4,6 +4,7 @@ import { QButton, QIcon, QModal } from '@qingtoolbox/module-ui'
 import AssociationTable from './AssociationTable.vue'
 import { call } from './bridge'
 import iconUrl from '../../icon.svg'
+const page = ref<'apps' | 'system'>('apps')
 
 type Operation = { running: boolean; action: string; error: string | null; revision: number }
 type Profile = { name: 'Domain' | 'Private' | 'Public'; enabled: boolean | null; local: number | null; hasBackup: boolean; error: string | null; source?: string }
@@ -89,10 +90,17 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer) })
 <template>
   <main class="workspace">
     <header class="page-header">
-      <div class="identity"><img :src="iconUrl" alt="" /><div><span class="eyebrow">WINDOWS WORKSPACE</span><h1>Windows 设置助手</h1><p>常用系统设置，集中管理，可追溯恢复。</p></div></div>
-      <QButton :loading="loading" :disabled="running" @click="reload"><QIcon name="refresh" :size="15" />刷新状态</QButton>
+      <div class="identity"><img :src="iconUrl" alt="" /><h1>Windows 设置助手</h1></div>
+      <nav aria-label="设置分类">
+        <button :aria-pressed="page === 'apps'" @click="page = 'apps'">默认应用</button>
+        <button :aria-pressed="page === 'system'" @click="page = 'system'">更新与防火墙</button>
+      </nav>
     </header>
-    <div class="environment"><span><i class="dot" />{{ state?.edition || '正在读取系统…' }}</span><span>API 1 · 仅按需操作</span><span>系统修改需管理员授权</span></div>
+    <AssociationTable v-show="page === 'apps'" />
+    <div v-show="page === 'system'" class="system-content">
+    <div class="environment"><span><i class="dot" />{{ state?.edition || '正在读取系统…' }}</span><span>系统修改需管理员授权</span>
+      <QButton :loading="loading" :disabled="running" @click="reload"><QIcon name="refresh" :size="15" />刷新状态</QButton>
+    </div>
     <Transition name="notice"><div v-if="error" class="banner error" role="alert">{{ error }}</div></Transition>
     <Transition name="notice"><div v-if="notice" class="banner" role="status">{{ notice }}</div></Transition>
     <div v-if="state?.managed" class="banner warning">此电脑受组织管理或无法确认管理状态，已禁用系统修改。你仍可查看状态及调整个人默认应用。</div>
@@ -114,8 +122,8 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer) })
         <button class="text-link" @click="settings('firewall')">打开 Windows 安全中心 <span aria-hidden="true">↗</span></button>
       </article>
     </section>
-    <AssociationTable />
     <footer class="footnote">配置备份保存在本机，卸载模块不会自动恢复系统设置。删除前请按需恢复；本模块不会随启用、停用反复修改配置。</footer>
+    </div>
     <QModal :open="!!confirmation" :title="confirmation?.title || ''" close-label="取消操作" @close="confirmation = null">
       <p class="confirm-detail">{{ confirmation?.detail }}</p><div class="confirm-note" :class="{ warning: confirmation?.warning }">继续后 Windows 会请求管理员权限。取消授权不会执行修改。</div>
       <template #actions><QButton @click="confirmation = null">取消</QButton><QButton :variant="confirmation?.warning ? 'danger' : 'primary'" @click="confirmAction">确认并授权</QButton></template>

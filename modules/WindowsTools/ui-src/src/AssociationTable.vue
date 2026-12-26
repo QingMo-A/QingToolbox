@@ -4,7 +4,10 @@ import { QButton, QIcon, QIconButton, QModal, QModalInput, selectFiles } from '@
 import { call } from './bridge'
 
 type Row = { extension: string; label: string; executable: string | null; currentApplication: string | null; currentExecutable: string | null; status: string; error: string | null }
-type Table = { rows: Row[]; checkOnStartup: boolean; prepareOnStartup: boolean; busy: boolean; revision: number; checkedAt: number | null; message: string; error: string | null; pendingConfirmation: string[] }
+type Table = { rows: Row[]; media?: [string,string][]; watchPlayer?:boolean; checkOnStartup: boolean; prepareOnStartup: boolean; busy: boolean; revision: number; checkedAt: number | null; message: string; error: string | null; pendingConfirmation: string[] }
+const group = ref('all')
+const settingPlayer = ref(false)
+const categories: Record<string,string> = { Image:'照片', Video:'视频', Audio:'音频' }
 const table = ref<Table | null>(null)
 const selected = ref(new Set<string>())
 const query = ref('')
@@ -18,11 +21,24 @@ let timer: ReturnType<typeof setTimeout> | undefined
 let disposed = false
 const locked = computed(() => localBusy.value || !table.value || table.value.busy)
 const rows = computed(() => table.value?.rows ?? [])
-const visible = computed(() => rows.value.filter(row => [row.extension, row.label, row.executable, row.currentApplication].some(v => v?.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase()))))
+const media = computed(() => (table.value?.media || []).map(([key, formats]) => {
+  const ids = formats.split(' ').map(s => '.' + s)
+  const members = rows.value.filter(r => ids.includes(r.extension))
+  const targets = members.filter(r => app(r.executable).toLowerCase() === 'qingplayer.exe')
+  const count = members.filter(r => app(r.currentExecutable).toLowerCase() === 'qingplayer.exe').length
+  return {key, ids, count, targets:targets.length}
+}))
+const targetCount = computed(() => media.value.reduce((sum, item) => sum + item.targets, 0))
+const total = computed(() => media.value.reduce((sum, item) => sum + item.ids.length, 0))
+const matched = computed(() => media.value.reduce((sum, item) => sum + item.count, 0))
+const attention = (r:Row) => !!r.error || ['changed','unknown','unassigned','needsConfirmation','missingTarget'].includes(r.status)
+const visible = computed(() => rows.value.filter(row =>
+  (group.value === 'all' || (group.value === 'attention' ? attention(row) : media.value.find(g=>g.key===group.value)?.ids.includes(row.extension))) &&
+  [row.extension, row.label, row.executable, row.currentApplication].some(v => v?.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase()))))
 const selectedRows = computed(() => rows.value.filter(row => selected.value.has(row.extension)))
 const allVisible = computed(() => visible.value.length > 0 && visible.value.every(row => selected.value.has(row.extension)))
 const someVisible = computed(() => !allVisible.value && visible.value.some(row => selected.value.has(row.extension)))
-const changes = computed(() => rows.value.filter(r => ['changed', 'unassigned', 'needsConfirmation'].includes(r.status)).length)
+const changes = computed(() => rows.value.filter(attention).length)
 const names: Record<string, string> = { unconfigured: '未设置目标', unchecked: '待检查', matched: '符合设置', changed: '已被更改', unassigned: '尚无默认值', missingTarget: '目标程序已失效', unknown: '无法确认', needsConfirmation: '等待 Windows 确认' }
 function message(cause: unknown) { return typeof cause === 'string' ? cause : cause && typeof cause === 'object' && 'message' in cause ? String(cause.message) : '关联表操作未完成，请重试。' }
 function app(path: string | null) { return path?.split(/[\\/]/).pop() || '尚未选择' }
@@ -68,7 +84,10 @@ async function register() {
     const result = await job('registerAssociationBatch', { extensions: ids })
     // Only this explicit button may open system Settings. Startup checks and
     // preparation never launch windows or generate prompt loops.
-    if (result.pendingConfirmation.length > 0 && !disposed) await call('openSettings', { page: 'registered' })
+    if (result.pendingConfirmation.some(id=>ids.includes(id)) && !disposed) {
+      const playerOnly = selectedRows.value.every(r=>app(r.executable).toLowerCase()==='qingplayer.exe')
+      await call('openSettings', { page: playerOnly?'qingPlayer':'registered' })
+    }
   })
 }
 async function settings() { try { await call('openSettings', { page: table.value?.pendingConfirmation.length ? 'registered' : 'defaults' }) } catch (cause) { error.value = message(cause) } }
@@ -82,24 +101,72 @@ async function add() {
     catch (cause) { addError.value = message(cause); throw cause }
   })
 }
-onMounted(load)
-onBeforeUnmount(() => { disposed = true; clearTimeout(timer) })
+async function setupPlayer(){
+  await run(async()=>{
+    await job('setPlayerDefaults',{confirmed:true})
+    settingPlayer.value=false
+    query.value=''
+    selected.value=new Set()
+    group.value=changes.value?'attention':'all'
+    if(!disposed && matched.value<total.value) await call('openSettings',{page:'qingPlayer'})
+  })
+}
+function recheck(){
+  if(!locked.value && !disposed && targetCount.value) void run(()=>job('checkAssociations',{extensions:[]}))
+}
+let sync:ReturnType<typeof setInterval>
+onMounted(()=>{
+  void load()
+  window.addEventListener('focus',recheck)
+  sync=setInterval(()=>{if(table.value?.watchPlayer && !document.hidden && !locked.value) void load()}, 5000)
+})
+onBeforeUnmount(() => { disposed = true; clearTimeout(timer); clearInterval(sync); window.removeEventListener('focus',recheck) })
 </script>
 
 <template>
+  <div class="apps-content">
+    <section v-if="media.length" class="player-panel">
+      <header>
+        <img src="./qing-player.svg" width="48" height="48" alt=""/>
+        <div><h2>青影 <small>Qing Player</small></h2><p>已设为默认 · {{ matched }} / {{ total }} 种格式</p></div>
+        <QButton v-if="targetCount<total" variant="primary" :disabled="locked" @click="settingPlayer=true">使用青影</QButton>
+        <QButton v-else :variant="matched===total?'ghost':'primary'" :disabled="locked" @click="run(()=>call('openSettings',{page:'qingPlayer'}))">{{matched===total?'管理默认应用':'去 Windows 确认'}} ↗</QButton>
+      </header>
+      <div class="media-groups">
+        <button v-for="g in media" :key="g.key" :aria-pressed="group===g.key" @click="group=group===g.key?'all':g.key;query=''">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <g v-if="g.key==='Image'"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="9" cy="9" r="2"/><path d="m4 18 5-5 3 3 5-6 4 5"/></g>
+            <g v-else-if="g.key==='Video'"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="m10 9 5 3-5 3z"/></g>
+            <g v-else><path d="M9 17V6l11-3v12M9 10l11-3"/><ellipse cx="6" cy="18" rx="3" ry="2.5"/><ellipse cx="17" cy="16" rx="3" ry="2.5"/></g>
+          </svg>
+          <strong>{{categories[g.key]}}</strong><span>{{g.count}} / {{g.ids.length}}</span>
+          <i><b :style="{width:g.count/g.ids.length*100+'%'}" /></i>
+        </button>
+      </div>
+      <label class="watch"><input type="checkbox" role="switch" :checked="table?.watchPlayer" :disabled="locked || !targetCount" @change="run(()=>job('watchPlayerDefaults',{enabled:!table?.watchPlayer}))">
+        <span><strong>关联变化提醒</strong>模块运行时每 15 秒检查。已用青影的格式被改动时，打开系统设置供你恢复。</span>
+      </label>
+    </section>
   <section class="panel association-panel">
-    <header class="panel-header"><div class="section-icon"><svg viewBox="0 0 24 24"><path d="M14 3H6v18h12V7zm0 0v5h5M9 13h6m-6 4h6" /></svg></div><div><h2>默认应用</h2><p>保存自己的打开方式，检查变化，批量恢复。</p></div><span class="tag">当前用户 · {{ rows.length }}/128 项</span></header>
+    <header class="filter-head"><h2>文件关联</h2>
+      <button :aria-pressed="group==='all'" @click="group='all';query=''">全部 {{rows.length}}</button>
+      <button :aria-pressed="group==='attention'" @click="group='attention';query=''">待处理 {{changes}}</button>
+      <button v-if="categories[group]" aria-pressed="true" @click="group='all'">{{categories[group]}} ×</button>
+    </header>
+    <details class="advanced"><summary>启动检查与候选注册</summary>
     <div class="association-options">
       <label><input type="checkbox" :checked="table?.checkOnStartup" :disabled="locked" @change="preferences(($event.target as HTMLInputElement).checked, table?.prepareOnStartup ?? false)" /><span>模块启动后检查默认应用</span></label>
       <label><input type="checkbox" :checked="table?.prepareOnStartup" :disabled="locked || !table?.checkOnStartup" @change="preferences(true, ($event.target as HTMLInputElement).checked)" /><span>发现变化时自动准备恢复</span></label>
       <p>自动准备会重新注册已保存的候选程序；Windows 仍需你确认，<strong>不会静默改回默认值</strong>，也不会启动时反复弹出系统设置。</p>
     </div>
+    </details>
     <div class="table-toolbar">
       <div class="table-search"><QIcon name="search" :size="15" /><input v-model="query" aria-label="搜索后缀或程序" placeholder="搜索后缀、类型或程序…" /></div>
       <div class="actions"><QButton :disabled="locked" @click="check"><QIcon name="refresh" :size="14" />{{ selected.size ? '检查选中项' : '检查全部' }}</QButton><QButton :disabled="locked" @click="run(() => job('addCommonAssociations'))">常用格式</QButton><QButton :disabled="locked" @click="suffixes = ''; typeLabel = ''; adding = true"><QIcon name="plus" :size="14" />添加后缀</QButton></div>
     </div>
     <div v-if="error || table?.error" class="table-notice table-error" role="alert">{{ error || table?.error }}</div>
     <div v-else-if="table?.message" class="table-notice" role="status">{{ table.message }}</div>
+    <label class="mobile-select"><input type="checkbox" :checked="allVisible" :indeterminate="someVisible" :disabled="locked || !visible.length" @change="toggleAll" /> 全选当前 {{ visible.length }} 项</label>
     <div class="association-table-wrap" :aria-busy="locked">
       <table class="association-table">
         <thead><tr><th class="check-cell"><input type="checkbox" aria-label="全选当前显示项" :checked="allVisible" :indeterminate="someVisible" :disabled="locked || !visible.length" @change="toggleAll" /></th><th>文件后缀</th><th>保存的目标应用</th><th>系统当前默认应用</th><th>检查状态</th><th class="row-action">操作</th></tr></thead>
@@ -116,4 +183,12 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer) })
       <template #actions><QButton :disabled="localBusy" @click="adding = false">取消</QButton><QButton variant="primary" :loading="localBusy" :disabled="!suffixes.trim()" @click="add">添加</QButton></template>
     </QModal>
   </section>
+  <QModal :open="settingPlayer" title="使用青影打开媒体文件？" :busy="localBusy" close-label="取消" @close="settingPlayer=false">
+    <p>将下列格式的目标更新为青影并开启关联变化提醒。Windows 需要你逐项确认，返回后自动复查。</p>
+    <p v-for="g in media" :key="g.key" class="format-list"><strong>{{categories[g.key]}}</strong> {{g.ids.join(' · ')}}</p>
+    <p>也包含 .ts 视频文件。若用于 TypeScript 源码，请在 Windows 中保留原应用。</p>
+    <p v-if="error" class="table-row-error">{{error}}</p>
+    <template #actions><QButton @click="settingPlayer=false">取消</QButton><QButton variant="primary" :loading="localBusy" @click="setupPlayer">保存并检查</QButton></template>
+  </QModal>
+  </div>
 </template>

@@ -1,4 +1,5 @@
 import { bounds, plot, type Item } from './model'
+const masks=new WeakMap<number[],Path2D>()
 function path(ctx: CanvasRenderingContext2D, points: Item['points'], smooth = false) {
   if (!points.length) return
   ctx.beginPath();ctx.moveTo(points[0].x, points[0].y)
@@ -13,6 +14,11 @@ export function render(ctx: CanvasRenderingContext2D, items: Item[], selected: n
   for (const item of items) {
     ctx.save();ctx.lineCap='round';ctx.lineJoin='round';ctx.strokeStyle=item.color;ctx.fillStyle=item.color;ctx.lineWidth=item.width
     const r=bounds(item)
+    if(item.kind==='fill'&&item.runs){
+      let mask=masks.get(item.runs)
+      if(!mask){mask=new Path2D();for(let i=0;i<item.runs.length;i+=3)mask.rect(item.runs[i+1],item.runs[i],item.runs[i+2]-item.runs[i+1],1);masks.set(item.runs,mask)}
+      ctx.save();ctx.translate(r.x,r.y);ctx.scale(r.w/(item.maskWidth??1),r.h/(item.maskHeight??1));ctx.fill(mask);ctx.restore()
+    }
     if (item.kind==='stroke') path(ctx,item.points,true)
     if (item.kind==='rect') ctx.strokeRect(r.x,r.y,r.w,r.h)
     if (item.kind==='ellipse') {ctx.beginPath();ctx.ellipse(r.x+r.w/2,r.y+r.h/2,Math.max(.1,r.w/2),Math.max(.1,r.h/2),0,0,Math.PI*2);ctx.stroke()}

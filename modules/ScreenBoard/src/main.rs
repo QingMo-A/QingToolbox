@@ -13,12 +13,23 @@ use std::{
     },
 };
 use tauri::{
-    Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
+    Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 const ID: &str = "qing.screenboard";
+fn double_click_ms() -> u32 {
+    #[cfg(windows)]
+    unsafe {
+        return windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime()
+            .clamp(100, 5000);
+    }
+    #[cfg(not(windows))]
+    {
+        500
+    }
+}
 #[derive(Clone, Copy, serde::Serialize)]
 struct Bounds {
     x: i32,
@@ -31,6 +42,7 @@ struct Data {
     active: bool,
     visible: bool,
     passthrough: bool,
+    drawing: bool,
     ready: Vec<String>,
     hotkey: bool,
     error: Option<String>,
@@ -47,7 +59,7 @@ impl Shared {
     }
     fn snapshot(&self) -> Value {
         let d = self.lock();
-        json!({"settings":d.settings,"active":d.active,"visible":d.visible,"passthrough":d.passthrough,"shortcutAvailable":d.hotkey,"error":d.error,"bounds":self.bounds})
+        json!({"settings":d.settings,"active":d.active,"visible":d.visible,"passthrough":d.passthrough,"drawing":d.drawing,"doubleClickMs":double_click_ms(),"shortcutAvailable":d.hotkey,"error":d.error,"bounds":self.bounds})
     }
 }
 fn desktop() -> Bounds {
@@ -73,25 +85,40 @@ fn sync(app: &tauri::AppHandle, focus: bool) {
     let app = app.clone();
     let _ = app.clone().run_on_main_thread(move || {
         let shared = app.state::<Arc<Shared>>();
-        let (visible, pass, ready) = {
+        let (visible, pass, ready, drawing) = {
             let d = shared.lock();
-            (d.visible && d.active, d.passthrough, d.ready.len() == 2)
+            (
+                d.visible && d.active,
+                d.passthrough,
+                d.ready.len() == 2,
+                d.drawing,
+            )
         };
         if let (Some(canvas), Some(tools)) = (
             app.get_webview_window("canvas"),
             app.get_webview_window("tools"),
         ) {
             if visible && ready {
+                let canvas_hidden = !canvas.is_visible().unwrap_or(false);
+                let tools_hidden = !tools.is_visible().unwrap_or(false);
                 let _ = canvas.set_ignore_cursor_events(pass);
-                let _ = canvas.show();
-                if focus && !pass {
+                if canvas_hidden {
+                    let _ = canvas.show();
+                }
+                if focus && !pass && !drawing {
                     let _ = canvas.set_focus();
                 }
-                let _ = tools.show();
-                // Raise the small toolbar after the full-screen drawing layer.
-                let _ = tools.set_always_on_top(false);
-                let _ = tools.set_always_on_top(true);
+                if tools_hidden {
+                    let _ = tools.show();
+                }
+                let _ = tools.set_ignore_cursor_events(drawing);
+                // Never reorder/focus a native window in the middle of a stroke.
+                if !drawing && (focus || canvas_hidden || tools_hidden) {
+                    let _ = tools.set_always_on_top(false);
+                    let _ = tools.set_always_on_top(true);
+                }
             } else {
+                let _ = tools.set_ignore_cursor_events(false);
                 let _ = canvas.hide();
                 let _ = tools.hide();
             }
@@ -139,14 +166,21 @@ fn request(app: &tauri::AppHandle, method: &str, payload: &Value) -> Result<Valu
             sync(app, true);
         }
         "hideBoard" => {
-            shared.lock().visible = false;
+            {
+                let mut d = shared.lock();
+                d.visible = false;
+                d.drawing = false;
+            }
             sync(app, false);
         }
         "togglePassthrough" => {
             let mut d = shared.lock();
             d.passthrough = !d.passthrough;
+            d.drawing = false;
             drop(d);
-            sync(app, true);
+            // A toolbar click keeps focus on the toolbar. The global recovery
+            // shortcut explicitly focuses the canvas through its own handler.
+            sync(app, false);
         }
         _ => return Err("未知画板操作。".into()),
     }
@@ -203,6 +237,26 @@ fn board_control(
             window.start_dragging().map_err(|e| e.to_string())?;
             Ok(json!({}))
         }
+        "panelOpen" | "panelClose" if window.label() == "tools" => {
+            let scale = window.scale_factor().map_err(|e| e.to_string())?;
+            let size = window.inner_size().map_err(|e| e.to_string())?;
+            let available = window
+                .current_monitor()
+                .map_err(|e| e.to_string())?
+                .map(|m| m.work_area().size.height as f64 / m.scale_factor() - 24.0)
+                .unwrap_or(480.0);
+            window
+                .set_size(LogicalSize::new(
+                    size.width as f64 / scale,
+                    if action == "panelOpen" {
+                        480.0_f64.min(available)
+                    } else {
+                        236.0
+                    },
+                ))
+                .map_err(|e| e.to_string())?;
+            Ok(json!({}))
+        }
         "undo" | "redo" | "clear" | "delete" | "applyStyle" => {
             app.emit_to("canvas", "board-action", action)
                 .map_err(|e| e.to_string())?;
@@ -210,6 +264,34 @@ fn board_control(
         }
         _ => Err("未知画板控件。".into()),
     }
+}
+#[tauri::command]
+fn board_gesture(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    drawing: bool,
+) -> Result<(), String> {
+    if window.label() != "canvas" {
+        return Err("只有绘画层可以捕获笔迹。".into());
+    }
+    let shared = app.state::<Arc<Shared>>();
+    {
+        let mut d = shared.lock();
+        if drawing && (!d.active || !d.visible || d.passthrough) {
+            return Err("画板当前不可绘画。".into());
+        }
+        d.drawing = drawing;
+    }
+    // HTML pointer capture alone cannot protect a drag across a second native
+    // WebView window. Make the toolbar temporarily transparent to native hit
+    // testing, without hiding it or changing the user's drawing mode/focus.
+    if let Some(tools) = app.get_webview_window("tools") {
+        if let Err(error) = tools.set_ignore_cursor_events(drawing) {
+            shared.lock().drawing = false;
+            return Err(error.to_string());
+        }
+    }
+    Ok(())
 }
 #[tauri::command]
 fn board_sample(
@@ -335,6 +417,7 @@ fn serve(app: tauri::AppHandle) {
                     d.active = active;
                     if !active {
                         d.visible = false;
+                        d.drawing = false;
                     }
                 }
                 let shared = app.state::<Arc<Shared>>();
@@ -410,6 +493,7 @@ fn main() {
             active: false,
             visible: false,
             passthrough: false,
+            drawing: false,
             ready: Vec::new(),
             hotkey: false,
             error: None,
@@ -437,6 +521,7 @@ fn main() {
                     } else {
                         d.passthrough = !d.passthrough;
                     }
+                    d.drawing = false;
                     drop(d);
                     sync(app, true);
                 })
@@ -447,6 +532,7 @@ fn main() {
             board_ready,
             board_settings,
             board_control,
+            board_gesture,
             board_sample
         ])
         .setup(|app| {
@@ -482,7 +568,7 @@ fn main() {
             )
             .data_directory(shared.path.parent().unwrap().join("webview"))
             .title("屏幕画板工具条")
-            .inner_size(width, 192.0)
+            .inner_size(width, 236.0)
             .transparent(true)
             .decorations(false)
             .shadow(false)
@@ -502,7 +588,12 @@ fn main() {
                     .on_window_event(move |event| {
                         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                             api.prevent_close();
-                            handle.state::<Arc<Shared>>().lock().visible = false;
+                            {
+                                let state = handle.state::<Arc<Shared>>();
+                                let mut d = state.lock();
+                                d.visible = false;
+                                d.drawing = false;
+                            }
                             sync(&handle, false);
                         }
                     });

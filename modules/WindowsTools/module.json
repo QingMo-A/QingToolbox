@@ -1,8 +1,8 @@
 {
   "id": "qing.windowstools",
   "name": "Windows 设置助手",
-  "description": "查看、关闭和恢复 Windows 自动更新策略及防火墙配置，支持检查并修复防火墙服务。\n默认应用表格可增删自定义后缀、批量选择程序、启动检查关联变化并准备恢复；最后由 Windows 确认默认应用，不静默抢占关联。\n修改系统配置时单独请求管理员权限，不停止核心服务或重置防火墙规则。",
-  "version": "0.1.1",
+  "description": "管理默认应用，按照片、视频、音频检查青影的 30 种关联。支持自定义后缀、批量选择目标和关联变化提醒，实际默认值由 Windows 确认。\n可单独管理自动更新、防火墙与服务修复，系统修改需管理员授权。",
+  "version": "0.1.2",
   "apiVersion": 1,
   "author": "QingMo-A",
   "minimumHostVersion": "0.3.4-alpha",
@@ -17,5 +17,5 @@
   "icon": "icon.svg",
   "defaultLanguage": "zh-CN",
   "localization": { "basePath": "i18n", "resources": { "zh-CN": "i18n/zh-CN.json", "en-US": "i18n/en-US.json" } },
-  "operations": ["getState", "beginAction", "getOperation", "getAssociation", "registerAssociation", "openSettings", "getAssociationTable", "addAssociationRows", "addCommonAssociations", "removeAssociationRows", "setAssociationTarget", "setAssociationPreferences", "checkAssociations", "registerAssociationBatch"]
+  "operations": ["getState", "beginAction", "getOperation", "getAssociation", "registerAssociation", "openSettings", "getAssociationTable", "setPlayerDefaults", "watchPlayerDefaults", "addAssociationRows", "addCommonAssociations", "removeAssociationRows", "setAssociationTarget", "setAssociationPreferences", "checkAssociations", "registerAssociationBatch"]
 }
