@@ -4,6 +4,27 @@
   "publisher": "QingMo-A",
   "releases": [
     {
+      "version": "0.1.1",
+      "channel": "preview",
+      "moduleProfile": "tauri-process-v1",
+      "apiVersion": 1,
+      "platform": "windows",
+      "architecture": "x64",
+      "minimumHostVersion": "0.3.4-alpha",
+      "maximumHostVersionExclusive": null,
+      "publishedAt": "2026-12-26T12:22:17Z",
+      "package": {
+        "fileName": "qing.screenboard-0.1.1-tauri.qmod",
+        "url": "https://raw.githubusercontent.com/QingMo-A/QingToolbox/b620729296199aeec2bb11b17c1e44baf098eb8c/modules/ScreenBoard/packages/qing.screenboard-0.1.1-tauri.qmod",
+        "size": 1580606,
+        "sha256": "fb14e98d379d19a285598b2ec2bcea36e4f81b8ddb6e01e779bf4497c4e6d6e4"
+      },
+      "releaseNotes": {
+        "zh-CN": "新增油漆桶、自定义颜色和双击配置快捷键，修复笔迹经过悬浮工具条时被打断的问题。",
+        "en-US": "Add bucket fill, custom colors and shortcut editing. Keep strokes continuous across the floating toolbar."
+      }
+    },
+    {
       "version": "0.1.0",
       "channel": "preview",
       "moduleProfile": "tauri-process-v1",

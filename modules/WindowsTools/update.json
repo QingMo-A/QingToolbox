@@ -4,6 +4,27 @@
   "publisher": "QingMo-A",
   "releases": [
     {
+      "version": "0.1.2",
+      "channel": "preview",
+      "moduleProfile": "tauri-process-v1",
+      "apiVersion": 1,
+      "platform": "windows",
+      "architecture": "x64",
+      "minimumHostVersion": "0.3.4-alpha",
+      "maximumHostVersionExclusive": null,
+      "publishedAt": "2026-12-26T12:22:17Z",
+      "package": {
+        "fileName": "qing.windowstools-0.1.2-tauri.qmod",
+        "url": "https://raw.githubusercontent.com/QingMo-A/QingToolbox/b620729296199aeec2bb11b17c1e44baf098eb8c/modules/WindowsTools/packages/qing.windowstools-0.1.2-tauri.qmod",
+        "size": 382414,
+        "sha256": "618249b362b0f99f0c15e54a3f47401ecefd2c4f612b276ca41a661aa0208c59"
+      },
+      "releaseNotes": {
+        "zh-CN": "重整默认应用界面，分组检查青影的 30 种媒体关联并提醒变化，默认应用仍由 Windows 确认。",
+        "en-US": "Redesign default apps, check 30 Qing Player associations by media type and notify on changes. Windows confirms defaults."
+      }
+    },
+    {
       "version": "0.1.1",
       "channel": "preview",
       "moduleProfile": "tauri-process-v1",

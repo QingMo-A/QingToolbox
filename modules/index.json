@@ -61,7 +61,7 @@
     },
     "qing.screenboard": {
       "name": { "zh-CN": "屏幕画板", "en-US": "Screen Board" },
-      "description": { "zh-CN": "桌面绘画、文字与数学函数图像，支持 RGB、Alt 取色和 Ctrl 几何约束。", "en-US": "Draw over your desktop with text, function plots, RGB colors, Alt eyedropper and Ctrl constraints." },
+      "description": { "zh-CN": "桌面绘画、文字和函数图像，支持油漆桶填充、自定义快捷键与调色板、Alt 取色和 Ctrl 几何约束。", "en-US": "Draw over your desktop with text, function plots, bucket fill, custom shortcuts and colors, Alt eyedropper and Ctrl constraints." },
       "icon": "ScreenBoard/icon.svg",
       "moduleManifest": "ScreenBoard/module.json",
       "updateManifest": "ScreenBoard/update.json",
@@ -85,7 +85,7 @@
     },
     "qing.windowstools": {
       "name": { "zh-CN": "Windows 设置助手", "en-US": "Windows Settings Assistant" },
-      "description": { "zh-CN": "可恢复的自动更新、防火墙配置与服务修复；默认应用表格支持自定义后缀、批量设置与启动检查。", "en-US": "Reversible update/firewall settings and service repair; manage a custom association table with batch candidates and startup checks." },
+      "description": { "zh-CN": "管理默认应用，检查青影的 30 种媒体关联并提醒变化，支持自定义后缀、自动更新和防火墙设置。", "en-US": "Manage default apps, monitor 30 media associations for Qing Player, add custom extensions and configure Windows Update and Firewall." },
       "icon": "WindowsTools/icon.svg",
       "moduleManifest": "WindowsTools/module.json",
       "updateManifest": "WindowsTools/update.json",
