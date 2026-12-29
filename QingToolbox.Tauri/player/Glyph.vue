@@ -1,6 +1,15 @@
 <script setup lang="ts">
 defineProps<{name:string}>()
 const paths:Record<string,string>={
+  link:'M9 15l6-6M10 6l2-2a5.66 5.66 0 0 1 8 8l-3 3M14 18l-2 2a5.66 5.66 0 0 1-8-8l3-3',
+  eq:'M3 10v4M7.5 6v12M12 3v18M16.5 8v8M21 10v4',
+  external:'M14 4h6v6M20 4 10 14M10 5H5v14h14v-5',
+  disc:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM6 12a6 6 0 0 1 6-6M18 12a6 6 0 0 1-6 6',
+  online:'M5 17a5 5 0 0 1-1-9 7 7 0 0 1 13-1 5 5 0 0 1 2 10M14 18V9l4-1M14 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',
+  download:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
+  info:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 11v6m0-10v.4',
+  home:'M3 10 12 3l9 7v9a2 2 0 0 1-2 2h-5v-7h-4v7H5a2 2 0 0 1-2-2Z',
+  arrow:'M5 12h14m-6-6 6 6-6 6',
   workshop:'M12 3 2 8l10 5 10-5-10-5ZM2 12l10 5 10-5M2 16l10 5 10-5',
   folder:'M3 6V5a1 1 0 011-1h5l2 3h9a1 1 0 011 1v10a2 2 0 01-2 2H5a2 2 0 01-2-2V6Z',
   open:'M12 4v16M4 12h16',

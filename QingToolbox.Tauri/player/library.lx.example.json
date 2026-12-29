@@ -1,0 +1,8 @@
+{
+  "origin": "https://music.example.org",
+  "source": "local",
+  "tracks": [
+    { "id": "01", "title": "我的录音", "artist": "我", "ext": "wav", "download": true },
+    { "id": "02", "title": "第二段录音", "artist": "我", "ext": "wav", "download": false }
+  ]
+}

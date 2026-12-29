@@ -1,0 +1,29 @@
+{
+  "name": "个人录音",
+  "tracks": [
+    {
+      "id": "recording-01",
+      "title": "第一段录音",
+      "artist": "我",
+      "album": "声音日记",
+      "download": true,
+      "variants": [
+        {
+          "quality": "MP3",
+          "url": "https://example.org/audio/01.mp3"
+        },
+        {
+          "quality": "无损",
+          "url": "https://example.org/audio/01.flac"
+        }
+      ]
+    },
+    {
+      "id": "recording-02",
+      "title": "第二段录音",
+      "artist": "我",
+      "url": "https://example.org/audio/02.wav",
+      "download": false
+    }
+  ]
+}

@@ -39,6 +39,7 @@ onUnmounted(()=>{wide.removeEventListener('change',layout);observer?.disconnect(
 watch(()=>props.items,layout,{flush:'post'})
 watch(()=>props.index,reveal,{flush:'post'})
 function filename(item:Row){
+  if(item.online)return item.title
   return item.path.slice(item.path.lastIndexOf('\\')+1)
 }
 function thumbnail(item:Row){
@@ -60,10 +61,10 @@ function fallback(e:Event,item:Row){
   </div>
   <div class="tracks" ref="list">
     <button v-for="(r,i) in items" :key="r.path+'|'+i" class="track" :data-index="i"
-      :aria-current="i===index?'true':undefined" :title="r.path" @click="emit('select',r)">
+      :aria-current="i===index?'true':undefined" :title="r.online?r.title:r.path" @click="emit('select',r)">
       <template v-if="cards">
         <G class="placeholder" :name="r.kind"/>
-        <img v-if="visible.has(i)" :key="thumbnail(r)" :src="thumbnail(r)" alt="" decoding="async" draggable="false" @error="fallback($event,r)">
+        <img v-if="visible.has(i)&&(!r.online||r.cover)" :key="thumbnail(r)" :src="thumbnail(r)" alt="" decoding="async" draggable="false" @error="fallback($event,r)">
         <span class="shade"></span>
       </template>
       <span class="number">

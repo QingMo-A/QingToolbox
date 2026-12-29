@@ -3,8 +3,12 @@
 mod appearance;
 mod engine;
 mod library;
+mod lyrics;
 mod media;
+mod music;
+mod stream;
 mod thumbnail;
+mod transport;
 use library::{Entry, Scan, FORMATS};
 use media::Files;
 use std::{path::PathBuf, sync::Mutex};
@@ -12,14 +16,39 @@ use tauri::{Emitter, Manager, State};
 
 type Pending = Mutex<Vec<PathBuf>>;
 
+mod background;
+
 fn enqueue(app: &tauri::AppHandle, paths: Vec<PathBuf>) {
-    app.state::<Pending>().lock().unwrap().extend(paths);
+    let home = paths.is_empty();
+    let queue = app.state::<Pending>();
+    let mut pending = queue.lock().unwrap();
+    if home {
+        pending.clear();
+    } else {
+        pending.extend(paths);
+    }
+    drop(pending);
     if let Some(w) = app.get_webview_window("main") {
+        if home {
+            // Only restore a minimized window after the WebView has removed
+            // the previous gallery and the native video surface is hidden.
+            let _ = w.emit("go-home", ());
+            return;
+        }
         let _ = w.unminimize();
+        background::hide_tray(app);
         let _ = w.show();
         let _ = w.set_focus();
         let _ = w.emit("open-files", ());
     }
+}
+
+#[tauri::command]
+fn reveal_home(window: tauri::WebviewWindow) {
+    background::hide_tray(window.app_handle());
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
 }
 
 #[tauri::command]
@@ -52,9 +81,12 @@ async fn pick(directory: bool) -> Result<Vec<PathBuf>, String> {
                 .iter()
                 .flat_map(|(_, s)| s.split_ascii_whitespace())
                 .collect();
-            d.add_filter("媒体文件", &ext)
-                .pick_files()
-                .unwrap_or_default()
+            let mut picker = d.add_filter("媒体文件", &ext);
+            for ((_, list), label) in FORMATS.iter().zip(["视频", "音频", "图片"]) {
+                picker =
+                    picker.add_filter(label, &list.split_ascii_whitespace().collect::<Vec<_>>());
+            }
+            picker.pick_files().unwrap_or_default()
         }
     })
     .await
@@ -84,8 +116,17 @@ fn sources(files: State<'_, Files>, paths: Vec<PathBuf>) -> Vec<Option<usize>> {
 }
 #[tauri::command]
 fn defaults() -> Result<(), String> {
+    open_uri("ms-settings:defaultapps?registeredAppUser=QingPlayer")
+}
+
+#[tauri::command]
+fn music_page(id: u64) -> Result<(), String> {
+    open_uri(&format!("https://music.163.com/#/song?id={id}"))
+}
+
+fn open_uri(target: &str) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    let uri: Vec<u16> = "ms-settings:defaultapps?registeredAppUser=QingPlayer"
+    let uri: Vec<u16> = target
         .encode_utf16()
         .chain(Some(0))
         .collect();
@@ -102,7 +143,7 @@ fn defaults() -> Result<(), String> {
     if status as usize > 32 {
         Ok(())
     } else {
-        Err("无法打开默认应用设置".into())
+        Err("系统无法打开此页面".into())
     }
 }
 
@@ -111,10 +152,15 @@ fn main() {
     tauri::Builder::default()
         .setup(|app| {
             let window = app.get_webview_window("main").unwrap();
-            app.manage(engine::Engine::create(window.hwnd()?.0 as usize)?);
+            background::install(&window);
+            app.manage(engine::Engine::create(
+                window.hwnd()?.0 as usize,
+                app.handle(),
+            )?);
             Ok(())
         })
         .manage(Files::default())
+        .manage(music::Transfers::default())
         .manage(Mutex::new(
             std::env::args_os()
                 .skip(1)
@@ -125,6 +171,14 @@ fn main() {
             enqueue(app, args.into_iter().skip(1).map(PathBuf::from).collect())
         }))
         .on_window_event(|w, e| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                api.prevent_close();
+                if !background::quitting()
+                    && !(w.state::<engine::Engine>().playing_audio() && background::minimize(w))
+                {
+                    background::shutdown(w.app_handle());
+                }
+            }
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = e {
                 enqueue(w.app_handle(), paths.clone());
             }
@@ -169,12 +223,28 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             appearance::toolbox_style,
+            background::quit_player,
+            music::music_source,
+            music_page,
+            music::lx_request,
+            music::music_fetch,
+            music::music_cancel,
+            music::music_folder,
+            music::clear_music_cache,
+            reveal_home,
+            lyrics::lyrics,
+            lyrics::music_lyrics,
             library,
             pick,
             resolve,
             sources,
             defaults,
             engine::control,
+            engine::tuning::playback_tracks,
+            engine::tuning::subtitle_files,
+            engine::tuning::set_picture,
+            engine::tuning::set_track,
+            engine::decode_info,
             engine::status,
             engine::place
         ])

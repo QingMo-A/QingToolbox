@@ -7,8 +7,8 @@ use std::{
 use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 
 pub const FORMATS: &[(&str, &str)] = &[
-    ("video", "mp4 m4v webm mov mkv avi wmv flv ts m2ts mpg mpeg"),
-    ("audio", "mp3 flac m4a aac wav ogg opus wma oga"),
+    ("video", "mp4 m4v webm mov mkv avi wmv flv ts m2ts mpg mpeg mts m2t m2v mpv mpv2 m1v vob vro evo tod trp tp dvr-ms wtv 3gp 3g2 3gpp 3gp2 f4v asf divx qt ogv ogm rm rmvb mxf dv nut y4m ivf h264 264 avc h265 265 hevc h266 vvc av1"),
+    ("audio", "mp3 flac m4a aac wav ogg opus wma oga ape wv tta tak alac aif aiff aifc caf au snd w64 mka m4b m4r weba mp2 mp1 mpa ac3 eac3 ec3 dts dtshd thd truehd mlp dsf dff amr awb ra mpc spx aob adts loas"),
     ("image", "jpg jpeg png webp gif bmp avif ico jfif"),
 ];
 
@@ -224,6 +224,22 @@ pub fn scan(roots: Vec<PathBuf>, is_workshop: bool) -> Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn media_extensions_are_unique_and_match_case_insensitively() {
+        let mut seen = HashSet::new();
+        for (group, extensions) in FORMATS {
+            for ext in extensions.split_ascii_whitespace() {
+                assert!(seen.insert(ext));
+                assert_eq!(
+                    kind(Path::new(&format!("clip.{}", ext.to_uppercase()))),
+                    Some(*group)
+                );
+            }
+        }
+        for skip in ["list.m3u8", "link.url", "not-video.mkv.exe", "project.mpp"] {
+            assert_eq!(kind(Path::new(skip)), None);
+        }
+    }
     #[test]
     fn merges_directories_without_duplicate_or_nested_files() {
         let base = std::env::temp_dir().join(format!("qing-folders-{}", std::process::id()));

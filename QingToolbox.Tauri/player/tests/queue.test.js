@@ -3,7 +3,7 @@ import { createApp, nextTick } from 'vue'
 
 const invoke = vi.hoisted(()=>vi.fn())
 vi.mock('@tauri-apps/api/core',()=>({invoke,convertFileSrc:id=>'http://qingmedia.localhost/'+id}))
-vi.mock('@tauri-apps/api/window',()=>({getCurrentWindow:()=>({listen:vi.fn(),setTitle:vi.fn(),setTheme:async()=>{}})}))
+vi.mock('@tauri-apps/api/window',()=>({getCurrentWindow:()=>({listen:vi.fn(()=>()=>{}),setTitle:vi.fn(),setTheme:async()=>{}})}))
 
 it('keeps directories distinct and changes queue layout without changing selection',async()=>{
   const media = Object.assign(new EventTarget(),{matches:true})

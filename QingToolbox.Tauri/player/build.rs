@@ -6,5 +6,8 @@ fn main() {
     println!("cargo:rustc-link-lib=dylib=libmpv-2");
     println!("cargo:rerun-if-changed=dist");
     println!("cargo:rerun-if-changed=icons/qing-player.ico");
-    tauri_build::build()
+    // Layered child windows require Windows 8+ compatibility in the process manifest.
+    println!("cargo:rerun-if-changed=app.manifest");
+    let windows = tauri_build::WindowsAttributes::new().app_manifest(include_str!("app.manifest"));
+    tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows)).unwrap()
 }

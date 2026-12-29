@@ -1,6 +1,6 @@
 {
   "productName":"Qing Player",
-  "version":"0.1.3",
+  "version":"0.2.11",
   "identifier":"com.qingmo.qingplayer",
   "build":{"frontendDist":"dist"},
   "app":{
@@ -10,7 +10,7 @@
       "transparent":true,"theme":"Dark","backgroundColor":"#00000000",
       "windowEffects":{"effects":["acrylic"],"color":[18,27,36,114]}
     }],
-    "security":{"csp":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; img-src 'self' data: http://qingmedia.localhost; font-src 'self' http://qingfont.localhost; media-src http://qingmedia.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'"}
+    "security":{"csp":"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; img-src 'self' data: http://qingmedia.localhost; font-src 'self' http://qingfont.localhost; media-src http://qingmedia.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'"}
   },
   "bundle":{"active":false,"icon":["icons/qing-player.ico"]}
 }

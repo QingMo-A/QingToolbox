@@ -28,10 +28,15 @@ $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\QingPlayerBuild"
 cargo build --locked --release
 if ($LASTEXITCODE) { throw 'Rust build failed' }
 $build = "$env:CARGO_TARGET_DIR\release"
-Copy-Item "$dir\build\x64\libmpv-2.dll" $build -Force
+$decoder = Join-Path $build 'libmpv-2.dll'
+$pinnedDecoder = Join-Path $dir 'build\x64\libmpv-2.dll'
+if (!(Test-Path -LiteralPath $decoder) -or
+    (Get-FileHash -LiteralPath $decoder).Hash -ne (Get-FileHash -LiteralPath $pinnedDecoder).Hash) {
+    Copy-Item -LiteralPath $pinnedDecoder -Destination $decoder -Force
+}
 
 # Share the native file picker's extension list with Inno Setup.
-$types = [regex]::Matches((Get-Content src/library.rs -Raw), '\("(video|audio|image)", "([a-z0-9 ]+)"\)')
+$types = [regex]::Matches((Get-Content src/library.rs -Raw), '\("(video|audio|image)", "([a-z0-9 -]+)"\)')
 if ($types.Count -ne 3) { throw 'Unexpected FORMATS declaration' }
 $lines = foreach ($type in $types) {
     $label = (Get-Culture).TextInfo.ToTitleCase($type.Groups[1].Value)
